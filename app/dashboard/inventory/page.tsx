@@ -238,7 +238,6 @@ const EditModal = ({
 							</Button>
 							<Button
 								onClick={onSave}
-								className="bg-purple-600 hover:bg-purple-700"
 							>
 								Save Changes
 							</Button>
@@ -288,6 +287,7 @@ const DeleteModal = ({
 						</Button>
 						<Button
 							onClick={onConfirm}
+							variant="destructive"
 							className="bg-red-600 hover:bg-red-700"
 						>
 							Delete
@@ -499,7 +499,6 @@ export default function InventoryPage() {
 						</CardTitle>
 						<Button
 							onClick={handleAddNew}
-							className="bg-purple-600 hover:bg-purple-700 text-white"
 						>
 							<Plus className="h-4 w-4 mr-2" />
 							Add Roll

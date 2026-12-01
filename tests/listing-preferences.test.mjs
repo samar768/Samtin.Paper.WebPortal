@@ -1,6 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createListingPreferencesSchema, defaultListingPreferences, moveListingColumn, visibleListingColumns } from '../lib/listing-preferences.ts';
+import { emptySelection, isListingRowSelected, listingCsv, toggleListingRow } from '../lib/listing-selection.ts';
+
+test('explicit selections accumulate by ID across pages and can be removed', () => {
+	const first = toggleListingRow(emptySelection, 'page1');
+	const both = toggleListingRow(first, 'page2');
+	const remaining = toggleListingRow(both, 'page1');
+	assert.equal(isListingRowSelected(first, 'page2'), false);
+	assert.deepEqual(['page1', 'page2', 'page3'].filter(id => isListingRowSelected(remaining, id)), ['page2']);
+});
+
+test('select all includes off-page matches while deselecting an order excludes only that order', () => {
+	const all = { all: true, ids: new Set() };
+	const except = toggleListingRow(all, 'page1');
+	assert.deepEqual(['page1', 'page2'].filter(id => isListingRowSelected(except, id)), ['page2']);
+	assert.equal(isListingRowSelected(toggleListingRow(except, 'page1'), 'page1'), true);
+});
+
+test('CSV export escapes embedded quotes, formula-like cells, and preserves negative amounts', () => {
+	assert.equal(listingCsv([['Order', 'Buyer', 'Amount'], ['=1+1', 'A, "B"', '-12.30']]),
+		`"Order","Buyer","Amount"\r\n"'=1+1","A, ""B""","-12.30"`);
+});
 
 const columns = [
 	{ id: 'reference', label: 'Reference', width: 140 },

@@ -13,9 +13,11 @@ public static class LookupEndpoints
             .WithDescription("Only enabled registered lookups with a known server resource policy are available. No SQL/source definitions are returned.");
         api.MapGet("/{id}/options", async (string id, string? search, int? page, HttpContext context,
             IIdentityService identity, ILookupService lookups, CancellationToken ct) =>
-            TypedResults.Ok(await lookups.SearchAsync(await identity.CurrentAsync(context, ct), id, search, page ?? 0, ct)))
+            TypedResults.Ok(await lookups.SearchAsync(await identity.CurrentAsync(context, ct), id, search, page ?? 0, ct,
+                context.Request.Query.Where(pair => pair.Key.StartsWith("filter.", StringComparison.Ordinal))
+                    .ToDictionary(pair => pair.Key["filter.".Length..], pair => (string?)pair.Value.ToString()))))
             .WithSummary("Search one bounded value-help table page")
-            .WithDescription("Uses configured search/display columns, stable key tiebreaking and mandatory source scope. All user inputs are SQL parameters.");
+            .WithDescription("Uses configured search/display columns, stable key tiebreaking and mandatory source scope. Configured dependent filters are passed as filter.{name} query values. All user inputs are SQL parameters.");
         api.MapPost("/{id}/resolve", async (string id, ResolveLookupRequest request, HttpContext context,
             IIdentityService identity, ILookupService lookups, CancellationToken ct) =>
             TypedResults.Ok(await lookups.ResolveAsync(await identity.CurrentAsync(context, ct), id, request, ct)))

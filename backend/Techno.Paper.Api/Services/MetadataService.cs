@@ -10,7 +10,7 @@ using Techno.Paper.Api.Middleware;
 namespace Techno.Paper.Api.Services;
 
 public sealed record ColumnSpec(string Section, string Name, string SqlType, int Length, int Precision,
-    int Scale, bool Nullable, bool Protected, string? DefaultDefinition);
+    int Scale, bool Nullable, bool Protected, string? DefaultDefinition, string? Description = null);
 
 public interface IMetadataService
 {
@@ -41,7 +41,7 @@ public sealed class MetadataService(Database database) : IMetadataService
             """
             SELECT CASE t.name WHEN 'SOrd' THEN 'header' ELSE 'lines' END AS Section,
               c.name AS ColumnName,ty.name AS SqlType,c.max_length AS Length,c.precision AS Precision,c.scale AS Scale,
-              c.is_nullable AS Nullable,dc.definition AS DefaultDefinition,
+              c.is_nullable AS Nullable,dc.definition AS DefaultDefinition,CONVERT(nvarchar(4000),ep.value) AS Description,
               CASE WHEN c.is_identity=1 OR c.is_computed=1 OR c.generated_always_type<>0 OR EXISTS(
                SELECT 1 FROM sys.index_columns i JOIN sys.indexes x ON x.object_id=i.object_id AND x.index_id=i.index_id
                WHERE i.object_id=c.object_id AND i.column_id=c.column_id AND x.is_primary_key=1)
@@ -50,11 +50,14 @@ public sealed class MetadataService(Database database) : IMetadataService
             FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id
             JOIN sys.types ty ON ty.user_type_id=c.user_type_id
             LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
+            LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=c.object_id
+              AND ep.minor_id=c.column_id AND ep.name=N'MS_Description'
             WHERE s.name='dbo' AND t.name IN ('SOrd','SOrdDet') ORDER BY t.name,c.column_id
             """, ct);
         return rows.Select(r => new ColumnSpec(r["Section"]!, r["ColumnName"]!, r["SqlType"]!,
             int.Parse(r["Length"]!, CultureInfo.InvariantCulture), int.Parse(r["Precision"]!, CultureInfo.InvariantCulture),
-            int.Parse(r["Scale"]!, CultureInfo.InvariantCulture), r["Nullable"] == "True", r["Protected"] == "1", r["DefaultDefinition"])).ToArray();
+            int.Parse(r["Scale"]!, CultureInfo.InvariantCulture), r["Nullable"] == "True", r["Protected"] == "1",
+            r["DefaultDefinition"], r["Description"])).ToArray();
     }
 
     public async Task<SchemaResponse> GetAsync(SessionResponse session, CancellationToken ct)
@@ -62,8 +65,9 @@ public sealed class MetadataService(Database database) : IMetadataService
         if (!session.Capabilities.View) throw new ApiFault(403, "sales_denied", "Sales access is not permitted.");
         var columns = await DiscoverAsync(ct);
         await using var connection = await database.OpenAsync(false, ct);
-        var activated = await Database.QueryAsync(connection, null,
-            "SELECT Section,ColumnName,Label,Permission FROM webpoc.Field ORDER BY Section,ColumnName", ct);
+        var published = await TransactionBuilderService.ReadPublishedAsync(connection, null, ct);
+        var legacy = await TransactionBuilderService.ReadLegacyFieldsAsync(connection, null, ct);
+        var activated = published?.Fields ?? legacy;
         var lookups = await Database.QueryAsync(connection, null,
             """
             SELECT f.Section,f.FieldKey,f.LookupId FROM webpoc.LookupField f
@@ -71,17 +75,17 @@ public sealed class MetadataService(Database database) : IMetadataService
             WHERE f.Resource='sales-orders' ORDER BY f.Section,f.FieldKey
             """, ct);
         if (activated.Any(field => !columns.Any(column =>
-            column.Section == field["Section"] && column.Name == field["ColumnName"])))
+            column.Section == field.Section && column.Name == field.Column)))
             throw new ApiFault(409, "active_field_missing", "An approved extension column is missing. Request an administrator schema review.");
         var fields = new List<FieldResponse>();
         foreach (var column in columns)
         {
-            var core = (column.Section == "header" ? HeaderKeys : LineKeys).Contains(column.Name, StringComparer.OrdinalIgnoreCase);
-            var extension = activated.SingleOrDefault(r => r["Section"] == column.Section && r["ColumnName"] == column.Name);
+            var core = IsCore(column);
+            var extension = activated.SingleOrDefault(r => r.Section == column.Section && r.Column == column.Name);
             if (!core && extension is null) continue;
             if (!core && !Eligible(column))
                 throw new ApiFault(409, "active_field_unsupported", "An approved extension column has an unsupported definition. Request an administrator schema review.");
-            if (!core && extension!["Permission"] == "M" && !session.Capabilities.MetadataAdministration)
+            if (!core && extension!.Permission == "M" && !session.Capabilities.MetadataAdministration)
                 continue;
             var required = column.Section == "header"
                 ? new[] { "V_Date", "PartyCode", "PartyOrdNo", "DelAt", "DelDate", "FormCode", "Exciseable", "OrderType" }.Contains(column.Name)
@@ -93,17 +97,31 @@ public sealed class MetadataService(Database database) : IMetadataService
                 "OrderType" => "orderTypes", "Exciseable" => "yesNo", "SizeUnit" => "sizeUnits", "Grain" => "grain",
                 _ => null
             };
-            fields.Add(new FieldResponse(column.Name, column.Section, extension?["Label"] ?? column.Name,
-                column.SqlType, required, column.SqlType.StartsWith('n') ? column.Length / 2 : column.Length,
-                column.Precision, column.Scale, lookup, true,
-                lookups.SingleOrDefault(binding => binding["Section"] == column.Section &&
-                    string.Equals(binding["FieldKey"], column.Name, StringComparison.OrdinalIgnoreCase))?.GetValueOrDefault("LookupId")));
+            var field = ExtensionField(column, extension?.Label ?? column.Name);
+            fields.Add(field with { Required = required, Lookup = lookup,
+                PlacementRequired = published is not null && !core &&
+                    (column.Name is "WebPocReference" or "WebPocMeasure" ||
+                     !legacy.Any(f => f.Section == column.Section && f.Column == column.Name)),
+                ValueHelp = lookups.SingleOrDefault(binding => binding["Section"] == column.Section &&
+                    string.Equals(binding["FieldKey"], column.Name, StringComparison.OrdinalIgnoreCase))?.GetValueOrDefault("LookupId") });
         }
-        var signature = JsonSerializer.Serialize(new { fields, activated, columns });
-        return new SchemaResponse(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature))), fields);
+        var signature = JsonSerializer.Serialize(new { fields, activated, columns, Revision = published?.Revision });
+        return new SchemaResponse(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(signature))), fields)
+        {
+            BuilderRevision = published?.Revision,
+            Rules = published?.Rules ?? []
+        };
     }
 
-    private static bool Eligible(ColumnSpec column) =>
+    internal static bool IsCore(ColumnSpec column) =>
+        (column.Section == "header" ? HeaderKeys : LineKeys).Contains(column.Name, StringComparer.OrdinalIgnoreCase);
+
+    internal static FieldResponse ExtensionField(ColumnSpec column, string label) =>
+        new(column.Name, column.Section, label, column.SqlType, false,
+            column.SqlType is "nvarchar" or "nchar" && column.Length > 0 ? column.Length / 2 : column.Length,
+            column.Precision, column.Scale, null, true);
+
+    internal static bool Eligible(ColumnSpec column) =>
         !column.Protected && column.Nullable && !OriginalColumns.Contains(column.Name) &&
         !new[] { "password", "secret", "token", "audit", "approved", "prepared", "modified", "permission" }
             .Any(s => column.Name.Contains(s, StringComparison.OrdinalIgnoreCase)) &&
@@ -122,6 +140,9 @@ public sealed class MetadataService(Database database) : IMetadataService
         _ = LiteralDefault(column.DefaultDefinition, column.SqlType);
         await using var connection = await database.OpenAsync(false, ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+        await TransactionBuilderService.LockAsync(connection, transaction, true, ct);
+        if (await TransactionBuilderService.IsInstalledAsync(connection, transaction, ct))
+            throw new ApiFault(409, "use_transaction_builder", "Manage Sales Order fields in Utility > Transaction Builder.");
         await Database.ExecuteAsync(connection, transaction,
             """
             UPDATE webpoc.Field WITH(UPDLOCK,SERIALIZABLE) SET Label=@label,Permission=@permission

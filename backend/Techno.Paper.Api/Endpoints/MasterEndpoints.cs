@@ -8,6 +8,10 @@ public static class MasterEndpoints
     public static void MapMasters(this WebApplication app)
     {
         var api = app.MapGroup("/api/masters").RequireAuthorization();
+        api.MapGet("/item-master/records/{recordId}/stock", async (string recordId, HttpContext context,
+            IIdentityService identity, IMasterService masters, CancellationToken ct) =>
+            TypedResults.Ok(await masters.ItemStockAsync(await identity.CurrentAsync(context, ct), recordId, ct)))
+            .WithSummary("Read the authorized current-site Item Master FIFO stock summary");
         api.MapGet("/{id}/form", async (string id, string? recordId, HttpContext context,
             IIdentityService identity, IMasterService masters, CancellationToken ct) =>
             TypedResults.Ok(await masters.FormAsync(await identity.CurrentAsync(context, ct), id, recordId, ct)));

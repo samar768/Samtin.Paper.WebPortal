@@ -30,7 +30,7 @@ export function ErpMasterAudit({ masterId, recordId, apiPath, onClose }: {
 	}, [masterId, recordId, apiPath, session.contextVersion, page, signature]);
 	return <ErpDrawer title={`${data?.definition.title ?? 'Master'} audit trail`}
 		description={`Portal changes${recordId ? ` for ${recordId}` : ''}. Windows/direct SQL changes are not captured.`}
-		busy={false} onClose={onClose}>
+		busy={false} dismissOnOutside onClose={onClose}>
 		<div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5 text-xs">
 			{!current && <p role="status">Loading audit history...</p>}
 			{current?.error && <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-red-700">

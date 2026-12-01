@@ -93,6 +93,88 @@ public sealed class DatabaseWorkflowTests
     }
 
     [Fact]
+    public async Task Latest_local_gst_invoice_snapshot_has_replayable_line_tax_and_balanced_posting()
+    {
+        var (database, _, _, _) = Services();
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await database.OpenAsync(false, ct);
+        var fixture = Assert.Single(await Database.QueryAsync(connection, null,
+            """
+            SELECT TOP (1) s.DocId,e.V_SNo
+            FROM dbo.Sale s JOIN dbo.SPExpenseLine e ON e.DocId=s.DocId
+            WHERE s.V_Type='L-GST' AND e.ExpShortCode='CGST' AND e.Per>0 AND e.Amount>0
+              AND EXISTS(SELECT 1 FROM dbo.SPExpense h WHERE h.DocId=s.DocId)
+              AND EXISTS(SELECT 1 FROM dbo.Ledger l WHERE l.DocId=s.DocId)
+            ORDER BY s.V_Date DESC,s.DocId DESC,e.V_SNo
+            """, ct));
+        var id = fixture["DocId"]!;
+        var header = await VoucherExpenseStore.LoadSnapshotAsync(connection, null, id, false, ct);
+        Assert.Contains(header, row => row["DrCr"]?.Trim() == "D" && !string.IsNullOrWhiteSpace(row["AccountName"]));
+        Assert.Contains(header, row => row["DrCr"]?.Trim() == "C" && !string.IsNullOrWhiteSpace(row["AccountName"]));
+        var line = VoucherExpenseStore.ForLine(await VoucherExpenseStore.LoadSnapshotAsync(connection, null, id, true, ct), fixture["V_SNo"]!);
+        var gross = ExpenseCalculator.Number(Assert.Single(line, row => row["ExpShortCode"]?.Trim() == "IV"), "Amount");
+        var calculated = ExpenseCalculator.Calculate(line, [], gross, complete: false);
+        var savedTax = Assert.Single(line, row => row["ExpShortCode"]?.Trim() == "CGST");
+        var computedTax = Assert.Single(calculated, row => row["ExpShortCode"]?.Trim() == "CGST");
+        Assert.Equal(ExpenseCalculator.Round(ExpenseCalculator.Number(savedTax, "Amount"), 2),
+            ExpenseCalculator.Round(ExpenseCalculator.Number(computedTax, "Amount"), 2));
+        var ledger = Assert.Single(await Database.QueryAsync(connection, null,
+            """
+            SELECT SUM(CAST(AmtDr AS decimal(19,2))) AS Debit,SUM(CAST(AmtCr AS decimal(19,2))) AS Credit
+            FROM dbo.Ledger WHERE DocId=@id
+            """, ct, ("@id", id)));
+        Assert.True(ExpenseCalculator.Number(ledger, "Debit") > 0);
+        Assert.Equal(ExpenseCalculator.Number(ledger, "Debit"), ExpenseCalculator.Number(ledger, "Credit"));
+    }
+
+    [Fact]
+    public async Task Refreshed_header_preserves_posting_metadata_but_only_saves_supported_configurations()
+    {
+        var (database, metadata, orders, identity) = Services();
+        var (session, schema, request) = await Fixture(orders, identity, metadata);
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var preview = await orders.CalculateDraftAsync(session,
+                new(request.MetadataVersion, request.Lines, [], request.LineExpenses, RefreshHeaderExpenses: true), ct);
+            Assert.NotNull(preview.HeaderExpenseTemplateVersion);
+            var original = Assert.Single(preview.HeaderExpenses, row => row["CalLValOn"] == "Y");
+            var gross = Assert.Single(preview.HeaderExpenses, row => row["ExpShortCode"] == "G");
+            var updated = request with
+            {
+                HeaderExpenses = [],
+                HeaderExpenseChanges = new(preview.HeaderExpenseTemplateVersion, [gross["ExpCode"]!]),
+            };
+            if (preview.HeaderExpenses.Any(OrderService.HasExpensePostingMapping))
+            {
+                var costing = await orders.CalculateDraftAsync(session,
+                    new(request.MetadataVersion, request.Lines, [], request.LineExpenses,
+                        HeaderExpenseChanges: updated.HeaderExpenseChanges), ct);
+                Assert.Equal(preview.HeaderExpenses.Select(row => (row["Account"], row["AccountName"], row["DrCr"])),
+                    costing.HeaderExpenses.Select(row => (row["Account"], row["AccountName"], row["DrCr"])));
+                Assert.Equal("- ([G])", Assert.Single(costing.HeaderExpenses, row => row["SNo"] == original["SNo"])["ExcludeFormula"]!.Trim());
+                Assert.Equal("unsupported_posting", (await Assert.ThrowsAsync<ApiFault>(() =>
+                    orders.SaveAsync(session, null, updated, false, ct))).Code);
+                return;
+            }
+            var saved = await orders.SaveAsync(session, null, updated, false, ct);
+            var reopened = await orders.GetAsync(session, saved.Id!, ct);
+            var adjusted = Assert.Single(reopened.HeaderExpenses, row => row["SNo"] == original["SNo"]);
+            Assert.Equal(original["FormulaString"]!.Trim(), adjusted["ActualFormula"]!.Trim());
+            Assert.Equal("- ([G])", adjusted["ExcludeFormula"]!.Trim());
+            Assert.Equal(saved.LineExpenses[0].Select(row => row["Amount"]), reopened.LineExpenses[0].Select(row => row["Amount"]));
+            var cleared = await orders.SaveAsync(session, saved.Id, Request(reopened, schema) with
+            {
+                HeaderExpenseChanges = new(ExcludedCostingHeads: []),
+            }, false, ct);
+            var restored = Assert.Single(cleared.HeaderExpenses, row => row["SNo"] == original["SNo"]);
+            Assert.Equal(original["FormulaString"]!.Trim(), restored["FormulaString"]!.Trim());
+            Assert.True(string.IsNullOrWhiteSpace(restored["ExcludeFormula"]));
+        }
+        finally { await CleanupAsync(database, request.Header["RecId"]!, session); }
+    }
+
+    [Fact]
     public async Task Configured_terms_lookup_honors_top_and_module_grants_with_no_committed_changes()
     {
         var (database, _, _, _) = Services();
@@ -408,6 +490,16 @@ public sealed class DatabaseWorkflowTests
             orders.CalculateDraftAsync(session, partial with { MetadataVersion = "stale" }, ct))).Status);
         Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
             orders.CalculateDraftAsync(session with { ReadOnly = true }, partial, ct))).Status);
+
+        var refresh = partial with { HeaderExpenses = [], RefreshHeaderExpenses = true };
+        var refreshed = await orders.CalculateDraftAsync(session, refresh, ct);
+        Assert.NotEmpty(refreshed.HeaderExpenses);
+        Assert.NotNull(refreshed.HeaderExpenseTemplateVersion);
+        Assert.Equal(409, (await Assert.ThrowsAsync<ApiFault>(() => orders.CalculateDraftAsync(session,
+            refresh with { RefreshHeaderExpenses = false, HeaderExpenseChanges = new("stale") }, ct))).Status);
+        var pinned = await orders.CalculateDraftAsync(session,
+            refresh with { RefreshHeaderExpenses = false, HeaderExpenseChanges = new(refreshed.HeaderExpenseTemplateVersion) }, ct);
+        Assert.Equal(refreshed.HeaderExpenses.Select(row => row["Amount"]), pinned.HeaderExpenses.Select(row => row["Amount"]));
     }
 
     [Fact]
@@ -797,7 +889,7 @@ public sealed class DatabaseWorkflowTests
     {
         var (database, _, _, identity) = Services();
         var session = await identity.DescribeAsync("SA", "26", "HO", TestContext.Current.CancellationToken);
-        var navigation = await new NavigationService(database)
+        var navigation = await new NavigationService(database, ApprovedOptions())
             .GetAsync(session, TestContext.Current.CancellationToken);
         Assert.True(navigation.Modules.Count > 1);
         var sales = Assert.Single(navigation.Modules, module => module.Key == "Sales");

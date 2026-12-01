@@ -20,10 +20,12 @@ public interface IMasterService
     Task<MasterPrintResponse> PrintAsync(SessionResponse session, string id, string? search, CancellationToken ct);
     Task<LookupCreateResponse?> LookupCreateAsync(SessionResponse session, string lookupId, CancellationToken ct);
     Task<MasterAuditResponse> AuditAsync(SessionResponse session, string id, string? recordId, int page, CancellationToken ct);
+    Task<ItemStockResponse> ItemStockAsync(SessionResponse session, string recordId, CancellationToken ct);
 }
 
 public sealed class MasterService(Database database, PocOptions options) : IMasterService
 {
+    private const string VatMasterId = "vat-codes";
     private sealed record Source(MasterDefinitionResponse Definition, string Table, string Key, string Name, int KeyLength, string Site);
     private static ApiFault ConfigurationError() => new(409, "master_configuration",
         "This master configuration requires administrator review. No master has been changed.");
@@ -62,7 +64,53 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
     private async Task<Source> LoadAsync(SqlConnection connection, SqlTransaction? transaction, SessionResponse session,
         string id, CancellationToken ct)
     {
+        if (id == ItemMasterRules.Id && !options.EnableItemMaster)
+            throw new ApiFault(404, "master_not_found", "This master is not available.");
         var definition = await RegistrationAsync(connection, transaction, id, ct);
+        if (id == ItemMasterRules.Id)
+        {
+            if (definition["Handler"] != "item" || definition["TableName"] != "ItemMast" ||
+                definition["MenuModule"] != "Master" || definition["MenuName"] != ItemMasterRules.Menu)
+                throw ConfigurationError();
+            var itemAccess = await ItemMasterRules.AccessAsync(database, options, session, ct);
+            Require(itemAccess.View);
+            var itemFields = ItemMasterRules.Fields;
+            var itemDefaults = itemFields.ToDictionary(field => field.Key,
+                field => field.Key == "ActiveYN" ? "Y" : field.Type == "float" ? "0" : null);
+            var itemDefinition = new MasterDefinitionResponse(id, definition["Title"]!,
+                int.Parse(definition["Revision"]!, CultureInfo.InvariantCulture), Hash(new { definition, itemFields }),
+                itemFields, itemDefaults, itemAccess, ["items"], "site", definition["CaptureAuditValues"] == "True");
+            return new(itemDefinition, "dbo.ItemMast", "Code", "Name", 10, session.Site);
+        }
+        if (id == CustomerAccountRules.Id)
+        {
+            if (definition["Handler"] != "customer-account" || definition["TableName"] != "SubGroup" ||
+                definition["MenuModule"] != "Accounts" || definition["MenuName"] != CustomerAccountRules.Menu)
+                throw ConfigurationError();
+            var access = await CustomerAccountRules.AccessAsync(database, options, session, ct);
+            Require(access.View);
+            var customerFields = CustomerAccountRules.Fields;
+            var response = new MasterDefinitionResponse(id, definition["Title"]!,
+                int.Parse(definition["Revision"]!, CultureInfo.InvariantCulture), Hash(new { definition, customerFields }),
+                customerFields, CustomerAccountRules.Defaults, access,
+                CustomerAccountRules.Lookups, "site", definition["CaptureAuditValues"] == "True");
+            return new(response, "dbo.SubGroup", "SubCode", "Name", 10, session.Site);
+        }
+        if (id == ItemGroupRules.Id)
+        {
+            if (definition["Handler"] != "item-group" || definition["TableName"] != "ItemGroup" ||
+                definition["MenuModule"] != "Master" || definition["MenuName"] != ItemGroupRules.Menu ||
+                definition["KeyColumn"] != "Code" || definition["NameColumn"] != "Name" || definition["Scope"] != "global")
+                throw ConfigurationError();
+            var access = await ItemGroupRules.AccessAsync(database, options, session, ct);
+            Require(access.View);
+            var groupFields = ItemGroupRules.Fields;
+            var response = new MasterDefinitionResponse(id, definition["Title"]!,
+                int.Parse(definition["Revision"]!, CultureInfo.InvariantCulture), Hash(new { definition, groupFields }),
+                groupFields, groupFields.ToDictionary(field => field.Key, _ => (string?)null), access,
+                [], "global", definition["CaptureAuditValues"] == "True");
+            return new(response, "dbo.ItemGroup", "Code", "Name", 6, session.Site);
+        }
         var capabilities = await CapabilitiesAsync(session, definition, ct);
         Require(capabilities.View);
         if (definition["Handler"] != "single-field") throw ConfigurationError();
@@ -70,6 +118,24 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
         var key = definition["KeyColumn"]!;
         var name = definition["NameColumn"]!;
         var scope = definition["Scope"];
+        var vat = id == VatMasterId;
+        if (vat)
+        {
+            if (table != "VatCodeMast" || key != "Code" || name != "Name" || scope != "global" ||
+                definition["MenuModule"] != "Master" || definition["MenuName"] != "MnuVatCodeMaster")
+                throw ConfigurationError();
+            await using var control = await database.OpenAsync(true, ct);
+            var overrides = await Database.QueryAsync(control, null,
+                """
+                SELECT TOP (1) 1 AS HasOverride FROM dbo.User_Control_Permission
+                WHERE UserName=@user AND Comp_Code IN (@company,'')
+                  AND MnuModule='Master' AND MnuName='MnuVatCodeMaster'
+                """, ct, ("@user", session.Username), ("@company", session.Company));
+            if (overrides.Count != 0)
+                throw new ApiFault(403, "master_control_permissions",
+                    "This VAT Code Master has desktop field permissions that require administrator review before web access.");
+            capabilities = capabilities with { Print = false };
+        }
         if (scope is not ("global" or "site")) throw ConfigurationError();
         _ = Identifier(table); _ = Identifier(key); _ = Identifier(name);
         var configured = await Database.QueryAsync(connection, transaction,
@@ -134,7 +200,7 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
                 string.IsNullOrWhiteSpace(field["Label"]) ||
                 new[] { "password", "secret", "token", "permission", "approved", "prepared", "modified", "audit" }
                     .Any(word => fieldName.Contains(word, StringComparison.OrdinalIgnoreCase)) ||
-                fieldName != name && column["Nullable"] != "True" ||
+                fieldName != name && !(vat && fieldName == "ManualCode") && column["Nullable"] != "True" ||
                 !(type is "int" or "smallint" or "bigint" or "tinyint" or "bit" or "date" or "datetime" or "datetime2" ||
                   type is "decimal" or "numeric" && int.Parse(column["Precision"]!, CultureInfo.InvariantCulture) <= 28 &&
                     int.Parse(column["Scale"]!, CultureInfo.InvariantCulture) <= 8 ||
@@ -158,9 +224,14 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
         }
         if (fields.Single(field => field.Key == name).Type is not ("varchar" or "nvarchar"))
             throw ConfigurationError();
+        if (vat && (fields.Count != 2 || !fields.Any(field => field is
+            { Key: "ManualCode", Required: true, Length: 10, Type: "varchar" or "nvarchar" or "char" or "nchar" }) ||
+            fields.Single(field => field.Key == name).Length != 35))
+            throw ConfigurationError();
         if (columns.Any(column => column["Nullable"] == "False" && column["DefaultDefinition"] is null &&
             column["IdentityColumn"] != "True" && column["Computed"] != "True" && column["SqlType"] != "timestamp" &&
             column["Generated"] == "0" && column["ColumnName"] != key && !(scope == "site" && column["ColumnName"] == "Site_Code") &&
+            !(vat && column["ColumnName"] is "U_Name" or "U_EntDt" or "U_AE") &&
             !fields.Any(field => field.Key == column["ColumnName"]))) throw ConfigurationError();
         var bindings = await Database.QueryAsync(connection, transaction,
             "SELECT LookupId FROM webpoc.LookupMaster WHERE MasterId=@id ORDER BY LookupId", ct, ("@id", id));
@@ -219,9 +290,33 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
     public async Task<MasterFormResponse> FormAsync(SessionResponse session, string id, string? recordId, CancellationToken ct)
     {
         await using var connection = await database.OpenAsync(false, ct);
-        var source = await LoadAsync(connection, null, session, id, ct);
+        var item = id == ItemMasterRules.Id;
+        await using var transaction = item && recordId is not null
+            ? (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct) : null;
+        var source = await LoadAsync(connection, transaction, session, id, ct);
         if (recordId is null) Require(source.Definition.Capabilities.Add);
-        return new(source.Definition, recordId is null ? null : await GetAsync(connection, null, source, recordId, ct));
+        var record = recordId is null ? null : await GetAsync(connection, transaction, source, recordId, ct);
+        var definition = source.Definition;
+        if (item && record is not null && definition.Capabilities.Edit &&
+            !await ItemMasterRules.CanEditUnitAsync(connection, transaction, session.Site, ct))
+            definition = definition with { Fields = definition.Fields.Select(field =>
+                field.Key == "SKU" ? field with { Writable = false } : field).ToArray() };
+        var itemDetails = item ? await ItemMasterDetails.ReadAsync(connection, transaction, recordId,
+            recordId is not null && await ItemMasterDetails.CanViewStockAsync(database, session, ct), ct) : null;
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return new(definition, record, itemDetails);
+    }
+
+    public async Task<ItemStockResponse> ItemStockAsync(SessionResponse session, string recordId, CancellationToken ct)
+    {
+        await using var connection = await database.OpenAsync(false, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        var source = await LoadAsync(connection, transaction, session, ItemMasterRules.Id, ct);
+        Require(await ItemMasterDetails.CanViewStockAsync(database, session, ct));
+        var record = await GetAsync(connection, transaction, source, recordId, ct);
+        var stock = await ItemMasterDetails.StockAsync(connection, transaction, recordId, session, record.Values["SKU"], ct);
+        await transaction.CommitAsync(ct);
+        return stock;
     }
 
     public async Task<MasterListResponse> ListAsync(SessionResponse session, string id, string? search, int page, CancellationToken ct)
@@ -239,13 +334,21 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
         $"""
         WITH Records AS (SELECT {Projection(source)},ROW_NUMBER() OVER(ORDER BY m.{Identifier(source.Name)},
           m.{Identifier(source.Key)}) AS __Row FROM {source.Table} m
-          WHERE (@search='' OR CHARINDEX(@search,m.{Identifier(source.Name)})>0 OR CHARINDEX(@search,m.{Identifier(source.Key)})>0)
+          WHERE (@search='' OR CHARINDEX(@search,m.{Identifier(source.Name)})>0 OR CHARINDEX(@search,m.{Identifier(source.Key)})>0
+          {(source.Definition.Id switch
+          {
+              VatMasterId or ItemMasterRules.Id => "OR CHARINDEX(@search,m.ManualCode)>0",
+              ItemGroupRules.Id => "OR CHARINDEX(@search,m.TarrifSHNo)>0",
+              _ => ""
+          })})
           {SiteFilter(source, "m")})
         SELECT * FROM Records WHERE __Row>@skip AND __Row<=@skip+@take ORDER BY __Row
         """, ct, ("@master", source.Definition.Id), ("@search", search?.Trim() ?? ""), ("@skip", skip), ("@take", take), ("@site", source.Site));
 
     private static string SiteFilter(Source source, string? alias = null) =>
-        source.Definition.Scope == "site" ? $"AND {(alias is null ? "" : alias + ".")}Site_Code=@site" : "";
+        source.Definition.Id == ItemMasterRules.Id ? ItemMasterRules.Scope :
+            source.Definition.Id == CustomerAccountRules.Id ? "AND Nature='Customer' AND CHARINDEX('|' + @site + '|',SiteList)>0" :
+            source.Definition.Scope == "site" ? $"AND {(alias is null ? "" : alias + ".")}Site_Code=@site" : "";
 
     private static Task<int> WriteAuditAsync(SqlConnection connection, SqlTransaction transaction, Source source,
         SessionResponse session, string recordId, string operation, Dictionary<string, string?>? before,
@@ -255,7 +358,10 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
     public async Task<MasterRecordResponse> SaveAsync(SessionResponse session, string id, string? recordId,
         SaveMasterRequest request, CancellationToken ct)
     {
-        if (!Guid.TryParse(request.IdempotencyKey, out _) || request.Values.Count > 20)
+        var item = id == ItemMasterRules.Id;
+        var customer = id == CustomerAccountRules.Id;
+        if (!Guid.TryParse(request.IdempotencyKey, out _) || request.Values is null || (!item && request.ItemDetails is not null) ||
+            request.Values.Count > (item ? ItemMasterRules.Fields.Length : 20))
             throw new ApiFault(422, "invalid_master_request", "A valid command identifier and bounded master values are required.");
         await using var connection = await database.OpenAsync(false, ct);
         await Database.ExecuteAsync(connection, null, "SET XACT_ABORT ON; SET LOCK_TIMEOUT 10000;", ct);
@@ -277,7 +383,7 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
             }
             if (request.MetadataVersion != source.Definition.Version)
                 throw new ApiFault(409, "master_metadata_changed", "The master fields changed. Preserve your values and reopen the form before saving.");
-            if (request.Values.Keys.Any(key => !source.Definition.Fields.Any(field => field.Key == key)))
+            if (request.Values.Keys.Any(key => !source.Definition.Fields.Any(field => field.Key == key && field.Writable)))
                 throw new ApiFault(422, "unknown_master_field", "The request contains an unapproved or server-owned master field.");
             if (recordId is null && request.Version is not null)
                 throw new ApiFault(422, "invalid_master_version", "New masters must not carry an existing record version.");
@@ -286,9 +392,25 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
                 throw new ApiFault(409, "master_conflict", "This master changed in another session. Reopen it before editing.");
             var values = new Dictionary<string, string?>(before?.Values ?? source.Definition.Defaults);
             foreach (var (key, value) in request.Values) values[key] = value;
-            values[source.Name] = Regex.Replace((values[source.Name] ?? "").Trim(), " {2,}", " ");
-            var parameters = source.Definition.Fields.Select((field, index) =>
+            if (customer)
+                foreach (var field in source.Definition.Fields) values[field.Key] = values[field.Key]?.Trim();
+            if (!item || before is null || values[source.Name] != before.Values[source.Name])
+                values[source.Name] = Regex.Replace((values[source.Name] ?? "").Trim(), " {2,}", " ");
+            if (id == VatMasterId) values["ManualCode"] = values["ManualCode"]?.Trim();
+            if (id == ItemGroupRules.Id) values["TarrifSHNo"] = values["TarrifSHNo"]?.Trim();
+            if (request.FromLookupId is not null && (!item || recordId is not null || !ItemMasterRules.CreateLookups.ContainsKey(request.FromLookupId)))
+                throw new ApiFault(422, "invalid_master_lookup", "This master cannot be saved from the selected lookup.");
+            if (item) await ItemMasterRules.PrepareAsync(connection, transaction, recordId, session.Site, values, before?.Values, ct);
+            if (request.FromLookupId is not null) ItemMasterRules.CheckLookupType(request.FromLookupId, values["ItemType"]);
+            var detailChange = request.ItemDetails is { } details && (details.Vendors is not null || details.Specifications is not null)
+                ? details : null;
+            var writeFields = source.Definition.Fields.Where(field => !item || before is null || values[field.Key] != before.Values[field.Key]).ToArray();
+            if (writeFields.Length == 0 && detailChange is null) throw new ApiFault(422, "item_unchanged", "No item changes to save.");
+            var parameters = writeFields.Select((field, index) =>
                 ($"@value{index}", MetadataService.Validate(field, values[field.Key]))).ToList();
+            if (id == ItemGroupRules.Id)
+                await ItemGroupRules.ValidateCategoryAsync(connection, transaction, recordId,
+                    before?.Values.GetValueOrDefault("CatCode"), values["CatCode"], ct);
             if (recordId is null)
             {
                 if (session.Site.Length != 2) throw ConfigurationError();
@@ -306,10 +428,11 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
                     throw new ApiFault(409, "master_numbering", "The master key range is exhausted for this site.");
                 recordId = session.Site + next.ToString(CultureInfo.InvariantCulture);
                 parameters.Add(("@key", recordId)); parameters.Add(("@user", session.Username)); parameters.Add(("@site", session.Site));
-                await Database.ExecuteAsync(connection, transaction,
+                if (customer) await CustomerAccountRules.InsertAsync(connection, transaction, session, recordId, values, ct);
+                else await Database.ExecuteAsync(connection, transaction,
                     $"""
-                    INSERT INTO {source.Table}({Identifier(source.Key)},{string.Join(",", source.Definition.Fields.Select(field => Identifier(field.Key)))},U_Name,U_EntDt,U_AE{(source.Definition.Scope == "site" ? ",Site_Code" : "")})
-                    VALUES(@key,{string.Join(",", source.Definition.Fields.Select((_, index) => $"@value{index}"))},@user,GETDATE(),'A'{(source.Definition.Scope == "site" ? ",@site" : "")})
+                    INSERT INTO {source.Table}({Identifier(source.Key)},{string.Join(",", writeFields.Select(field => Identifier(field.Key)))},U_Name,U_EntDt,U_AE{(item ? ",SiteList" : source.Definition.Scope == "site" ? ",Site_Code" : "")})
+                    VALUES(@key,{string.Join(",", writeFields.Select((_, index) => $"@value{index}"))},@user,GETDATE(),'A'{(item ? ",'|' + @site + '|'" : source.Definition.Scope == "site" ? ",@site" : "")})
                     """, ct, parameters.ToArray());
             }
             else
@@ -317,13 +440,21 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
                 parameters.Add(("@key", recordId)); parameters.Add(("@user", session.Username));
                 parameters.Add(("@version", Version(request.Version)));
                 parameters.Add(("@site", session.Site));
+                var assignments = string.Concat(writeFields.Select((field, index) => $"{Identifier(field.Key)}=@value{index},"));
                 var changed = await Database.ExecuteAsync(connection, transaction,
                     $"""
-                    UPDATE {source.Table} SET {string.Join(",", source.Definition.Fields.Select((field, index) => $"{Identifier(field.Key)}=@value{index}"))},
+                    UPDATE {source.Table} SET {assignments}
                       Transfered='N',U_Name=@user,U_EntDt=GETDATE(),U_AE='E'
                     WHERE {Identifier(source.Key)}=@key AND WebPocVersion=@version {SiteFilter(source)}
                     """, ct, parameters.ToArray());
                 if (changed != 1) throw new ApiFault(409, "master_conflict", "This master changed in another session. Reopen it before editing.");
+            }
+            if (detailChange is not null)
+            {
+                var previous = await ItemMasterDetails.ReadAsync(connection, transaction, before is null ? null : recordId, false, ct);
+                await ItemMasterDetails.SaveAsync(connection, transaction, recordId, session, detailChange, previous, ct);
+                if (before is not null) ItemMasterDetails.Audit(before.Values, detailChange, previous);
+                ItemMasterDetails.Audit(values, detailChange, await ItemMasterDetails.ReadAsync(connection, transaction, recordId, false, ct));
             }
             await WriteAuditAsync(connection, transaction, source, session, recordId, before is null ? "create" : "edit",
                 before?.Values, values, ct);
@@ -337,7 +468,9 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
         }
         catch (SqlException exception) when (exception.Number is 2601 or 2627)
         {
-            throw new ApiFault(409, "master_duplicate", "A master with that name or key already exists. No duplicate was saved.");
+            throw new ApiFault(409, "master_duplicate", id == ItemGroupRules.Id
+                ? "An item group already uses that name or code. No duplicate was saved."
+                : "A master with that name or key already exists. No duplicate was saved.");
         }
         catch (SqlException exception) when (exception.Number is 1205 or 1222)
         {
@@ -358,6 +491,19 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
             var before = await GetAsync(connection, transaction, source, recordId, ct);
             if (before.Version != request.Version)
                 throw new ApiFault(409, "master_conflict", "This master changed in another session. Reopen it before deleting.");
+            if (id == ItemGroupRules.Id && await ItemGroupRules.InUseAsync(connection, transaction, recordId, ct))
+                throw new ApiFault(409, "master_in_use", "Items or stock records use this group. It cannot be deleted.");
+            if (id == VatMasterId)
+            {
+                var dependencies = await Database.QueryAsync(connection, transaction,
+                    """
+                    SELECT 1 AS InUse WHERE EXISTS(SELECT 1 FROM dbo.ItemMast WHERE VatCode=@key)
+                       OR EXISTS(SELECT 1 FROM sys.foreign_keys WHERE referenced_object_id=OBJECT_ID('dbo.VatCodeMast')
+                           AND (delete_referential_action<>0 OR is_disabled=1))
+                    """, ct, ("@key", recordId));
+                if (dependencies.Count != 0)
+                    throw new ApiFault(409, "master_in_use", "A reference or foreign key configuration prevents deleting this VAT code.");
+            }
             var changed = await Database.ExecuteAsync(connection, transaction,
                 $"DELETE FROM {source.Table} WHERE {Identifier(source.Key)}=@key AND WebPocVersion=@version {SiteFilter(source)}",
                 ct, ("@key", recordId), ("@version", version), ("@site", session.Site));
@@ -410,6 +556,20 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
             """, ct, ("@lookup", lookupId));
         if (binding.Count == 0) return null;
         var definition = binding[0];
+        if (definition["MasterId"] == CustomerAccountRules.Id)
+        {
+            if (definition["Handler"] != "customer-account" || !CustomerAccountRules.IsSalesLookup(lookupId) ||
+                !(await CustomerAccountRules.AccessAsync(database, options, session, ct)).Add) return null;
+            return new(CustomerAccountRules.Id, definition["Title"]!);
+        }
+        if (definition["MasterId"] == ItemMasterRules.Id)
+        {
+            if (!ItemMasterRules.CreateLookups.TryGetValue(lookupId, out var rule) || !options.EnableItemMaster ||
+                !(await ItemMasterRules.AccessAsync(database, options, session, ct)).Add) return null;
+            return new(ItemMasterRules.Id, definition["Title"]!,
+                rule.GroupLookup is null ? null : new Dictionary<string, string> { ["ItemGroup"] = rule.GroupLookup });
+        }
+        if (definition["Handler"] != "single-field") return null;
         var capabilities = await CapabilitiesAsync(session, definition, ct);
         return capabilities.Add ? new(definition["MasterId"]!, definition["Title"]!) : null;
     }

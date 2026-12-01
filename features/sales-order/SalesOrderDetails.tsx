@@ -379,6 +379,7 @@ const DeleteModal = ({
 						</Button>
 						<Button
 							onClick={onConfirm}
+							variant="destructive"
 							disabled={itemsToDelete.length === 0}
 							className="bg-red-600 hover:bg-red-700 disabled:bg-red-600/40 disabled:text-red-200/60"
 						>
@@ -862,7 +863,6 @@ export default function SalesOrderDetails({
 						<div className="flex items-center gap-2">
 							<Button
 								onClick={addRow}
-								className="bg-purple-600 hover:bg-purple-700 text-white"
 								disabled={readOnly}
 							>
 								<Plus className="h-4 w-4 mr-1" /> Add Row
@@ -870,6 +870,7 @@ export default function SalesOrderDetails({
 							{hasSelection && (
 								<Button
 									onClick={handleBulkDelete}
+									variant="destructive"
 									className="bg-red-600 hover:bg-red-700 text-white"
 									disabled={readOnly}
 								>

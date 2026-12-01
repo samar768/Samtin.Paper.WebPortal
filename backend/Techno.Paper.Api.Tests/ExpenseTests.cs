@@ -100,7 +100,38 @@ public sealed class ExpenseTests
         Assert.Throws<ApiFault>(() => OrderService.ApplyExpenseTargets(new(), [tax], "SOrd"));
         Map(tax, "SOrd", null, "CGSTAmt");
         tax["DrCr"] = "C";
-        Assert.Throws<ApiFault>(() => OrderService.ApplyExpenseTargets(new(), [tax], "SOrd"));
+        tax["Account"] = "AC1";
+        tax["Amount"] = "5";
+        var draft = new Dictionary<string, object?>();
+        OrderService.ApplyExpenseTargets(draft, [tax], "SOrd", draftPreview: true);
+        Assert.Equal(5m, draft["CGSTAmt"]);
+        Assert.False(draft.ContainsKey("Account"));
+        Assert.Equal("unsupported_posting", Assert.Throws<ApiFault>(() =>
+            OrderService.ApplyExpenseTargets(new(), [tax], "SOrd")).Code);
+        Map(tax, "Sale", null, "CGSTAmt");
+        Assert.Equal("unsupported_mapping", Assert.Throws<ApiFault>(() =>
+            OrderService.ApplyExpenseTargets(new(), [tax], "SOrd", draftPreview: true)).Code);
+    }
+
+    [Fact]
+    public void Costing_exclusions_recalculate_landed_value_without_changing_other_heads_and_can_be_cleared()
+    {
+        var addition = Definition("2", "FREIGHT", "12.34", "Y");
+        addition["ExpCode"] = "F1";
+        addition["ExpType"] = "A";
+        var costing = Definition("3", "LANDED", "ROUND([G]+[FREIGHT], 2)", "Y");
+        costing["CalLValOn"] = "Y";
+        var gross = Definition("1", "G", "[G]", "Y");
+        List<Dictionary<string, string?>> rows = [gross, addition, costing];
+        var modified = ExpenseCalculator.WithCostingExclusions(rows, ["F1"]);
+        var calculated = ExpenseCalculator.Calculate(modified, [], 100m);
+        Assert.Equal(12.34m, ExpenseCalculator.Number(calculated[1], "Amount"));
+        Assert.Equal(100m, ExpenseCalculator.Number(calculated[2], "Amount"));
+        Assert.Equal("ROUND([G]+[FREIGHT], 2)", costing["FormulaString"]);
+        var restored = ExpenseCalculator.Calculate(ExpenseCalculator.WithCostingExclusions(calculated, []), [], 100m);
+        Assert.Equal(112.34m, ExpenseCalculator.Number(restored[2], "Amount"));
+        Assert.Throws<ApiFault>(() => ExpenseCalculator.WithCostingExclusions(rows, ["G"]));
+        Assert.Throws<ApiFault>(() => ExpenseCalculator.WithCostingExclusions(rows, ["F1", "f1"]));
     }
 
     private static Dictionary<string, string?> WithTable(Dictionary<string, string?> row, string table)

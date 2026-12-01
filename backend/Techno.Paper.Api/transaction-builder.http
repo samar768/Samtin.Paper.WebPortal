@@ -1,0 +1,39 @@
+@base = http://localhost:3000/api/poc
+@context = replace-with-current-context-version
+@csrf = replace-with-current-csrf-token
+
+### Read catalog and active revision as the Sales metadata administrator
+GET {{base}}/transaction-builder/sales-order
+X-ERP-Context: {{context}}
+
+### Preview rejection without publishing or writing an order
+POST {{base}}/transaction-builder/sales-order/preview
+Content-Type: application/json
+X-ERP-Context: {{context}}
+X-CSRF-Token: {{csrf}}
+
+{
+  "field": { "section": "lines", "column": "WebPocMeasure", "label": "Pack measure", "permission": "A" },
+  "rule": { "event": "BeforeSave", "section": "lines", "field": "WebPocMeasure", "operator": "lessThanOrEqual", "value": "0", "message": "Enter a positive pack measure." },
+  "sample": "0.000"
+}
+
+### Publish a complete definition (replace revision and retain any other configured fields)
+PUT {{base}}/transaction-builder/sales-order
+Content-Type: application/json
+X-ERP-Context: {{context}}
+X-CSRF-Token: {{csrf}}
+
+{
+  "revision": 0,
+  "fields": [
+    { "section": "header", "column": "WebPocReference", "label": "Customer reference", "permission": "A" },
+    { "section": "lines", "column": "WebPocMeasure", "label": "Pack measure", "permission": "A" }
+  ],
+  "rules": [
+    { "event": "LoadDefaults", "section": "lines", "field": "WebPocMeasure", "operator": "empty", "value": "1.000", "message": null },
+    { "event": "BeforeSave", "section": "lines", "field": "WebPocMeasure", "operator": "lessThanOrEqual", "value": "0", "message": "Enter a positive pack measure." }
+  ]
+}
+
+### Repeat the exact PUT after a successful publication: expect 409 definition_changed.

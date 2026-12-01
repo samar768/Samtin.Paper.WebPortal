@@ -20,6 +20,23 @@ GET {{base}}/orders/NOT-A-SAVED-ORDER/print.pdf
 X-ERP-Context: {{context}}
 Accept: application/pdf
 
+### Bounded authorized export (View + Print)
+GET {{base}}/orders/export?state=closed&sort=date&direction=desc
+X-ERP-Context: {{context}}
+
+### Close reasons for an owned synthetic order, signed in as its ERP approver
+GET {{base}}/orders/{{orderId}}/close-reasons
+X-ERP-Context: {{context}}
+
+### Close open lines of an owned synthetic order only; invalid reason returns 422
+POST {{base}}/orders/{{orderId}}/close
+Origin: {{origin}}
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{authenticatedCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{"version":"{{version}}","reasonCode":"REPLACE_WITH_CONFIGURED_CODE","commandId":"{{$guid}}"}
+
 ### Anonymous CSRF token
 # @name anonymousCsrf
 GET {{base}}/csrf
@@ -182,6 +199,61 @@ X-ERP-Context: {{context}}
 
 ### Master list follows its own menu View grant, independently of Sales
 GET {{base}}/masters/gsm/records?search=&page=0
+X-ERP-Context: {{context}}
+
+### VAT Code Master (after approved deployment of 019): search name, manual VAT code or generated code
+GET {{base}}/masters/vat-codes/records?search=REPLACE_WITH_VAT_CODE&page=0
+X-ERP-Context: {{context}}
+
+### Item Master: list current-site items
+GET {{base}}/masters/item-master/records?search=&page=0
+X-ERP-Context: {{context}}
+
+### Item Master: new form; use its metadata version and the existing item lookup codes when saving
+GET {{base}}/masters/item-master/form
+X-ERP-Context: {{context}}
+
+### Item Master: group lookup authorized by the Item Master grant
+GET {{base}}/value-help/item-master-groups/options?search=&page=0
+X-ERP-Context: {{context}}
+
+### Item Master: create a synthetic standard item (approved development only)
+POST {{base}}/masters/item-master/records
+X-ERP-Context: {{context}}
+Origin: {{origin}}
+Content-Type: application/json
+X-CSRF-TOKEN: {{authenticatedCsrf.response.body.$.token}}
+
+{"metadataVersion":"REPLACE_FROM_ITEM_FORM","version":null,"idempotencyKey":"REPLACE_WITH_FRESH_UUID","values":{"Name":"item-master-test-unique-name","ItemGroup":"REPLACE_WITH_GROUP_CODE","TarrifSHNo":"REPLACE_WITH_TARIFF_CODE","SKU":"REPLACE_WITH_UNIT","LotNoYN":"N"}}
+
+### Item Master: edit a synthetic item using its current record version and a new UUID
+PUT {{base}}/masters/item-master/records/REPLACE_WITH_SYNTHETIC_ITEM_KEY
+X-ERP-Context: {{context}}
+Origin: {{origin}}
+Content-Type: application/json
+X-CSRF-TOKEN: {{authenticatedCsrf.response.body.$.token}}
+
+{"metadataVersion":"REPLACE_FROM_ITEM_FORM","version":"REPLACE_FROM_ITEM_RECORD","idempotencyKey":"REPLACE_WITH_FRESH_UUID","values":{"DispName":"Synthetic item display name"}}
+
+### Item Master: read child rows and current permissions
+GET {{base}}/masters/item-master/form?recordId=REPLACE_WITH_ITEM_KEY
+X-ERP-Context: {{context}}
+
+### Item Master: save vendor changes on a synthetic item; omitted specifications are preserved
+PUT {{base}}/masters/item-master/records/REPLACE_WITH_SYNTHETIC_ITEM_KEY
+X-ERP-Context: {{context}}
+Origin: {{origin}}
+Content-Type: application/json
+X-CSRF-TOKEN: {{authenticatedCsrf.response.body.$.token}}
+
+{"metadataVersion":"REPLACE_FROM_ITEM_FORM","version":"REPLACE_FROM_ITEM_RECORD","idempotencyKey":"REPLACE_WITH_FRESH_UUID","values":{},"itemDetails":{"vendors":[{"code":"REPLACE_WITH_VENDOR_KEY","purchaseRate":"12.50","landedRate":"13.25","remark":"Development test"}]}}
+
+### Item Master: current-site financial-year FIFO summary (403 without Stock Summary grants)
+GET {{base}}/masters/item-master/records/REPLACE_WITH_ITEM_KEY/stock
+X-ERP-Context: {{context}}
+
+### Item Master: missing item under an authorized stock context (404)
+GET {{base}}/masters/item-master/records/NOTFOUND/stock
 X-ERP-Context: {{context}}
 
 ### Create only in the explicitly write-approved POC workspace

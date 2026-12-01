@@ -7,7 +7,7 @@ public static class ListingPolicy
     private static readonly string[] ColumnIds = ["reference", "date", "buyer", "gross", "state"];
 
     public static ListingPreferences Defaults() => new(1,
-        [new("reference", true, 140), new("date", true, 130), new("buyer", true, 300),
+        [new("reference", true, 140), new("buyer", true, 300), new("date", true, 130),
             new("gross", true, 160), new("state", true, 130)], "compact", 25, "date", "desc");
 
     public static void ValidatePageSize(int pageSize)

@@ -11,7 +11,7 @@ public sealed record LookupOptionResponse(string Key, string Label, Dictionary<s
 public sealed record LookupSearchResponse(LookupDefinitionResponse Definition, IReadOnlyList<LookupOptionResponse> Options,
     int Page, bool HasMore);
 /// <summary>Resolve at most 100 existing reference keys without relying on the first search page.</summary>
-public sealed record ResolveLookupRequest(IReadOnlyList<string> Keys);
+public sealed record ResolveLookupRequest(IReadOnlyList<string> Keys, IReadOnlyDictionary<string, string?>? Filters = null);
 /// <summary>Exact-key descriptions and explicit unresolved keys in the current authorized scope.</summary>
 public sealed record LookupResolveResponse(LookupDefinitionResponse Definition, IReadOnlyList<LookupOptionResponse> Options,
     IReadOnlyList<string> MissingKeys);

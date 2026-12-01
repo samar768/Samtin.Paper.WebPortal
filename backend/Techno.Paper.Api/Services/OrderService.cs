@@ -14,7 +14,10 @@ namespace Techno.Paper.Api.Services;
 public interface IOrderService
 {
     Task<IReadOnlyList<Dictionary<string, string?>>> ListAsync(SessionResponse session, string? search, int page, CancellationToken ct,
-        int pageSize = 25, string sort = "date", string direction = "desc");
+        int pageSize = 25, string sort = "date", string direction = "desc", string? state = null);
+    Task<IReadOnlyList<Dictionary<string, string?>>> ExportAsync(SessionResponse session, string? search, string sort, string direction, string? state, CancellationToken ct);
+    Task<IReadOnlyList<OrderCloseReason>> CloseReasonsAsync(SessionResponse session, string id, CancellationToken ct);
+    Task CloseAsync(SessionResponse session, string id, CloseOrderRequest request, CancellationToken ct);
     Task<OrderResponse> GetAsync(SessionResponse session, string id, CancellationToken ct);
     Task<DataSet> LoadPrintDataAsync(SessionResponse session, string id, CancellationToken ct);
     Task<OrderResponse> DefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType = null);
@@ -57,13 +60,31 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
     private static void CheckDate(SessionResponse session, string? date, string? cutoff) =>
         SalesDateAccess.CheckDate(session, date, cutoff);
 
-    public async Task<IReadOnlyList<Dictionary<string, string?>>> ListAsync(SessionResponse session, string? search, int page, CancellationToken ct,
-        int pageSize = 25, string sort = "date", string direction = "desc")
+    public Task<IReadOnlyList<Dictionary<string, string?>>> ListAsync(SessionResponse session, string? search, int page, CancellationToken ct,
+        int pageSize = 25, string sort = "date", string direction = "desc", string? state = null)
     {
-        Require(session.Capabilities.View);
-        if (page is < 0 or > 10000 || search?.Length > 100)
+        if (page is < 0 or > 10000)
             throw new ApiFault(400, "invalid_search", "Invalid search or page.");
         ListingPolicy.ValidatePageSize(pageSize);
+        return QueryListingAsync(session, search, page * pageSize, pageSize, sort, direction, state, ct);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, string?>>> ExportAsync(SessionResponse session, string? search, string sort, string direction, string? state, CancellationToken ct)
+    {
+        Require(session.Capabilities.Print);
+        const int exportLimit = 10000;
+        var rows = await QueryListingAsync(session, search, 0, exportLimit + 1, sort, direction, state, ct);
+        if (rows.Count > exportLimit)
+            throw new ApiFault(422, "export_limit", "More than 10,000 orders match. Narrow the search or filter before exporting all matches.");
+        return rows;
+    }
+
+    private async Task<IReadOnlyList<Dictionary<string, string?>>> QueryListingAsync(SessionResponse session, string? search, int skip, int take,
+        string sort, string direction, string? state, CancellationToken ct)
+    {
+        Require(session.Capabilities.View);
+        if (search?.Length > 100 || state is not (null or "" or "approved" or "unapproved" or "closed"))
+            throw new ApiFault(400, "invalid_search", "Invalid search or status filter.");
         var orderBy = ListingPolicy.OrderBy(sort, direction);
         var cutoff = await CutoffAsync(session, "view", ct);
         await using var connection = await database.OpenAsync(false, ct);
@@ -71,16 +92,22 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
             $"""
             WITH Orders AS (
               SELECT s.DocId,s.RecId,CONVERT(varchar(10),s.V_Date,23) AS V_Date,p.Name AS Party,
-                s.GAmount,s.NAmount,s.ApprovedBy,ROW_NUMBER() OVER(ORDER BY {orderBy}) AS RowNumber
+                s.GAmount,s.NAmount,s.ApprovedBy,c.IsClosed,ROW_NUMBER() OVER(ORDER BY {orderBy}) AS RowNumber
               FROM dbo.SOrd s LEFT JOIN dbo.SubGroup p ON p.SubCode=s.PartyCode
+              CROSS APPLY (SELECT CASE WHEN s.Closed='Y' OR (
+                EXISTS(SELECT 1 FROM dbo.SOrdDet d WHERE d.DocId=s.DocId AND d.Closed='Y')
+                AND NOT EXISTS(SELECT 1 FROM dbo.SOrdDet d WHERE d.DocId=s.DocId AND ISNULL(d.Closed,'N')<>'Y')
+              ) THEN 'Y' ELSE 'N' END AS IsClosed) c
               WHERE s.Site_Code=@site AND s.V_Prefix=@prefix AND s.V_Type='SORD'
                 AND s.V_Date>=@start AND s.V_Date<DATEADD(day,1,@end)
                 AND (@cutoff IS NULL OR s.V_Date>=@cutoff)
-                AND (@search='' OR CHARINDEX(@search,s.RecId)>0 OR CHARINDEX(@search,ISNULL(p.Name,''))>0))
-            SELECT DocId,RecId,V_Date,Party,GAmount,NAmount,ApprovedBy
+                AND (@search='' OR CHARINDEX(@search,s.RecId)>0 OR CHARINDEX(@search,ISNULL(p.Name,''))>0)
+                AND (@state='' OR (@state='closed' AND c.IsClosed='Y') OR (c.IsClosed='N' AND
+                  ((@state='approved' AND ISNULL(s.ApprovedBy,'')<>'') OR (@state='unapproved' AND ISNULL(s.ApprovedBy,'')='')))))
+            SELECT DocId,RecId,V_Date,Party,GAmount,NAmount,ApprovedBy,IsClosed
             FROM Orders WHERE RowNumber>@skip AND RowNumber<=@skip+@take ORDER BY RowNumber
             """, ct, ("@site", session.Site), ("@prefix", session.Prefix), ("@cutoff", cutoff is null ? null : DateBound(cutoff)),
-            ("@search", search?.Trim() ?? ""), ("@skip", page * pageSize), ("@take", pageSize),
+            ("@search", search?.Trim() ?? ""), ("@state", state ?? ""), ("@skip", skip), ("@take", take),
             ("@start", DateBound(session.StartDate)), ("@end", DateBound(session.EndDate)));
     }
 
@@ -160,12 +187,27 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         SqlTransaction? transaction, bool lines, CancellationToken ct, string voucher = NewOrderVoucher) =>
         VoucherExpenseStore.LoadTemplateAsync(connection, transaction, voucher, lines, ct);
 
+    private static async Task<(List<Dictionary<string, string?>> Rows, string? TemplateVersion)> HeaderDefinitionsAsync(
+        SqlConnection connection, SqlTransaction transaction, string voucher, List<Dictionary<string, string?>>? saved,
+        HeaderExpenseChanges? changes, bool refresh, CancellationToken ct)
+    {
+        var useTemplate = refresh || changes?.TemplateVersion is not null;
+        var rows = useTemplate || saved is null ? await DefinitionsAsync(connection, transaction, false, ct, voucher) : saved;
+        var version = useTemplate ? Hash(rows) : null;
+        if (changes?.TemplateVersion is { } expected && version != expected)
+            throw new ApiFault(409, "expense_template_changed", "Expense configuration changed. Refresh expenses again before saving.");
+        return (ExpenseCalculator.WithCostingExclusions(rows, changes?.ExcludedCostingHeads), version);
+    }
+
     private Task<List<Dictionary<string, string?>>> TermDefinitionsAsync(SqlConnection connection,
         SqlTransaction? transaction, CancellationToken ct, string voucher = NewOrderVoucher,
         Dictionary<string, TermLookupSource>? bindings = null) =>
         VoucherTerms.LoadAsync(connection, transaction, voucher, ct, bindings, "sales-orders", "SORD");
 
-    public async Task<OrderResponse> DefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType = null)
+    public Task<OrderResponse> DefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType = null) =>
+        DefaultsAsync(session, ct, voucherType, applyRules: true);
+
+    private async Task<OrderResponse> DefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType, bool applyRules)
     {
         Require(session.Capabilities.Add);
         var schema = await metadata.GetAsync(session, ct);
@@ -182,11 +224,15 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         header["V_Type"] = voucher;
         var numbers = await DocumentNumbering.NextAsync(connection, null, "SOrd", session.Site, voucher, session.Prefix, ct);
         header["RecId"] = numbers.Reference;
+        if (applyRules && voucher == NewOrderVoucher) TransactionRules.ApplyDefaults(schema.Rules, "header", header);
         return new OrderResponse(null, null, schema.Version, header, [],
             await DefinitionsAsync(connection, null, false, ct, voucher), [], await TermDefinitionsAsync(connection, null, ct, voucher), false, null, numbers);
     }
 
-    public async Task<LineDefaultsResponse> LineDefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType = null)
+    public Task<LineDefaultsResponse> LineDefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType = null) =>
+        LineDefaultsAsync(session, ct, voucherType, applyRules: true);
+
+    private async Task<LineDefaultsResponse> LineDefaultsAsync(SessionResponse session, CancellationToken ct, string? voucherType, bool applyRules)
     {
         Require(session.Capabilities.Add || session.Capabilities.Edit);
         if (voucherType is not null) Require(session.Capabilities.Add);
@@ -196,6 +242,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         foreach (var key in new[] { "Qty", "QtySDU", "Reel", "Rate", "Tl_ExcessQty", "TL_ShortageQty" }) values[key] = "0";
         await using var connection = await database.OpenAsync(false, ct);
         var voucher = await ResolveVoucherAsync(connection, null, voucherType, ct);
+        if (applyRules && voucher == NewOrderVoucher) TransactionRules.ApplyDefaults(schema.Rules, "lines", values);
         return new LineDefaultsResponse(values, await DefinitionsAsync(connection, null, true, ct, voucher));
     }
 
@@ -206,7 +253,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         public string Version => Hash(new { Header, Lines, HeaderExpenses = WithoutLabels(HeaderExpenses),
             LineExpenses = WithoutLabels(LineExpenses), Terms, Allocations });
         private static List<Dictionary<string, string?>> WithoutLabels(List<Dictionary<string, string?>> rows) =>
-            rows.Select(row => row.Where(pair => pair.Key != "Label").ToDictionary()).ToList();
+            rows.Select(row => row.Where(pair => pair.Key is not ("Label" or "AccountName")).ToDictionary()).ToList();
         public string? LockReason =>
             !string.IsNullOrWhiteSpace(Header.GetValueOrDefault("ApprovedBy")) ? "Approved orders cannot be edited or deleted." : ChangeLockReason;
         public string? ChangeLockReason =>
@@ -282,11 +329,13 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
             projected["Amount"] = line["Amount"];
             return projected;
         }).ToList();
+        var expenseAllocations = await VoucherExpenseStore.LoadAllocationsAsync(connection, transaction, id, ct);
         await transaction.CommitAsync(ct);
         return new OrderResponse(id, stored.Version, schema.Version, header, lines,
             stored.HeaderExpenses, lineExpenses, termDefinitions, stored.LockReason is not null, stored.LockReason, RecordInfo:
             new(CleanActor("PreparedBy"), CleanActor("ModifiedBy"), CleanActor("ApprovedBy"), stored.ChangeLockReason),
-            CanPrintPdf: options.CrystalSalesOrderSample && OperatingSystem.IsWindows() && session.Capabilities.Print);
+            CanPrintPdf: options.CrystalSalesOrderSample && OperatingSystem.IsWindows() && session.Capabilities.Print,
+            HeaderExpenseAllocations: expenseAllocations);
 
         string? CleanActor(string key) => string.IsNullOrWhiteSpace(stored.Header.GetValueOrDefault(key)) ? null : stored.Header[key]!.Trim();
     }
@@ -360,8 +409,8 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
     {
         Require(session.Capabilities.View && session.Capabilities.Add && !session.ReadOnly);
         var source = await GetAsync(session, id, ct);
-        var fresh = await DefaultsAsync(session, ct);
-        var template = await LineDefaultsAsync(session, ct);
+        var fresh = await DefaultsAsync(session, ct, null, applyRules: false);
+        var template = await LineDefaultsAsync(session, ct, null, applyRules: false);
         var schema = await metadata.GetAsync(session, ct);
         if (source.MetadataVersion != fresh.MetadataVersion || fresh.MetadataVersion != schema.Version)
             throw new ApiFault(409, "metadata_changed", "The field configuration changed. Reload before copying.");
@@ -515,7 +564,10 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         if (stored is not null && request.VoucherType is not null && !string.Equals(voucher, request.VoucherType, StringComparison.Ordinal))
             throw new ApiFault(422, "invalid_voucher", "A saved order's voucher type cannot be changed.");
         var lineDefinitions = await DefinitionsAsync(connection, transaction, true, ct, voucher);
-        var headerDefinitions = stored?.HeaderExpenses ?? await DefinitionsAsync(connection, transaction, false, ct, voucher);
+        if (request.RefreshHeaderExpenses && (request.HeaderExpenses.Count != 0 || request.HeaderExpenseChanges is not null))
+            throw new ApiFault(422, "invalid_expense_refresh", "Refresh starts from the current voucher template without header overrides.");
+        var (headerDefinitions, templateVersion) = await HeaderDefinitionsAsync(connection, transaction, voucher,
+            stored?.HeaderExpenses, request.HeaderExpenseChanges, request.RefreshHeaderExpenses, ct);
         var lines = new List<Dictionary<string, string?>>();
         var expenses = new List<List<Dictionary<string, string?>>>();
         decimal gross = 0;
@@ -548,7 +600,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
                     await VoucherExpenseStore.LoadItemDefaultsAsync(connection, transaction, itemCode, session.Site, ct));
             var calculatedExpenses = ExpenseCalculator.Calculate(configuration, request.LineExpenses[index],
                 result.Amount, $"lineExpenses[{index}]", false);
-            ApplyExpenseTargets(calculatedValues, calculatedExpenses, "SOrdDet");
+            ApplyExpenseTargets(calculatedValues, calculatedExpenses, "SOrdDet", draftPreview: true);
             lines.Add(calculatedValues.ToDictionary(p => p.Key, p => Wire(p.Value)));
             expenses.Add(calculatedExpenses);
             gross += result.Amount;
@@ -556,9 +608,9 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         var headerExpenses = ExpenseCalculator.CalculateHeader(headerDefinitions, request.HeaderExpenses,
             stored is null ? lineDefinitions : stored.LineExpenses, expenses, gross, false);
         var header = new Dictionary<string, object?>();
-        ApplyExpenseTargets(header, headerExpenses, "SOrd");
+        ApplyExpenseTargets(header, headerExpenses, "SOrd", draftPreview: true);
         await transaction.RollbackAsync(ct);
-        return new(header.ToDictionary(p => p.Key, p => Wire(p.Value)), lines, headerExpenses, expenses);
+        return new(header.ToDictionary(p => p.Key, p => Wire(p.Value)), lines, headerExpenses, expenses, templateVersion);
     }
 
     public async Task<OrderResponse> SaveAsync(SessionResponse session, string? id, SaveOrderRequest request, bool preview, CancellationToken ct)
@@ -580,6 +632,9 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         var cutoff = await CutoffAsync(session, "save", ct);
         await using var connection = await database.OpenAsync(false, ct);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await TransactionBuilderService.LockAsync(connection, transaction, false, ct);
+        if ((await TransactionBuilderService.ReadPublishedAsync(connection, transaction, ct))?.Revision != schema.BuilderRevision)
+            throw new ApiFault(409, "metadata_changed", "Field definitions changed. Reload metadata before saving.");
         await LockWritesAsync(connection, transaction, session, ct);
         var digest = Hash(new { id, request });
         var commandKey = Hash(new { session.Username, session.Company, session.Site, session.Prefix, request.IdempotencyKey });
@@ -605,6 +660,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
             foreach (var field in schema.Fields.Where(f => f.Section == "header"))
                 if (!header.ContainsKey(field.Key)) header[field.Key] = ValidateValue(field, stored.Header.GetValueOrDefault(field.Key), $"header.{field.Key}");
         }
+        TransactionRules.CheckSave(schema.Rules, "header", header, "header");
         foreach (var field in schema.Fields.Where(f => f.Section == "header" && f.Required))
             if (header.GetValueOrDefault(field.Key) is null)
                 throw ApiFault.At(422, "required_field", $"{field.Label} is required.", $"header.{field.Key}");
@@ -616,7 +672,8 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
             throw ApiFault.At(422, "voucher_closed", "This voucher/date is not open for entry.", "header.V_Date");
         var settings = await CalculationSettingsAsync(connection, transaction, session, ct);
         var lineDefinitions = await DefinitionsAsync(connection, transaction, true, ct);
-        var headerDefinitions = stored?.HeaderExpenses ?? await DefinitionsAsync(connection, transaction, false, ct);
+        var (headerDefinitions, _) = await HeaderDefinitionsAsync(connection, transaction, NewOrderVoucher,
+            stored?.HeaderExpenses, request.HeaderExpenseChanges, false, ct);
         var termBindings = new Dictionary<string, TermLookupSource>();
         var terms = await TermDefinitionsAsync(connection, transaction, ct, bindings: termBindings);
         var lineRows = new List<Dictionary<string, object?>>();
@@ -631,6 +688,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
             if (oldNumber is not null && old is null) throw new ApiFault(422, "unknown_line", "Unknown line identity.");
             foreach (var field in schema.Fields.Where(f => f.Section == "lines"))
                 if (!line.ContainsKey(field.Key)) line[field.Key] = ValidateValue(field, old?.GetValueOrDefault(field.Key), $"lines[{index}].{field.Key}");
+            TransactionRules.CheckSave(schema.Rules, "lines", line, $"lines[{index}]");
             var text = line.ToDictionary(p => p.Key, p => Convert.ToString(p.Value, CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase);
             var item = await Database.QueryAsync(connection, transaction,
                 "SELECT ConversionRate,ItemType FROM dbo.ItemMast WHERE Code=@item", ct, ("@item", line.GetValueOrDefault("ItemCode")));
@@ -761,15 +819,23 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         "UTGSTPer", "UTGSTAmt", "CESSPer", "CESSAmt"
     };
 
-    internal static void ApplyExpenseTargets(Dictionary<string, object?> target, List<Dictionary<string, string?>> expenses, string table)
+    internal static bool HasExpensePostingMapping(Dictionary<string, string?> row) =>
+        !string.IsNullOrWhiteSpace(row.GetValueOrDefault("Account")) ||
+        !string.IsNullOrWhiteSpace(row.GetValueOrDefault("ContraExp")) ||
+        !string.IsNullOrWhiteSpace(row.GetValueOrDefault("DrCr")) ||
+        string.Equals(row.GetValueOrDefault("MA_YN")?.Trim(), "Y", StringComparison.OrdinalIgnoreCase);
+
+    internal static void ApplyExpenseTargets(Dictionary<string, object?> target, List<Dictionary<string, string?>> expenses, string table,
+        bool draftPreview = false)
     {
         var permitted = table == "SOrd" ? new[] { "GAmount", "TotalAmt", "ROffAmt", "NAmount" } : ["Amount", "AgreedRate"];
         foreach (var row in expenses)
         {
-            if (row["TableName"] != table || !string.IsNullOrWhiteSpace(row.GetValueOrDefault("Account")) ||
-                !string.IsNullOrWhiteSpace(row.GetValueOrDefault("ContraExp")) ||
-                !string.IsNullOrWhiteSpace(row.GetValueOrDefault("DrCr")))
-                throw new ApiFault(422, "unsupported_posting", "This configured posting is outside the approved POC.");
+            if (row["TableName"] != table)
+                throw new ApiFault(422, "unsupported_mapping", "An expense targets an unsupported business table.");
+            if (!draftPreview && HasExpensePostingMapping(row))
+                throw new ApiFault(422, "unsupported_posting",
+                    "This expense configuration can be previewed, but the portal cannot save orders that require ledger posting.");
             foreach (var (source, mapping) in new[] { ("Per", "Per_SaveIn"), ("Amount", "Amt_SaveIn") })
             {
                 if (string.IsNullOrWhiteSpace(row.GetValueOrDefault(mapping))) continue;
@@ -792,7 +858,7 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         values["DocId"] = id; values["Site_Code"] = site;
         if (line is not null) values["V_SNo"] = line.Value;
         else
-            foreach (var key in new[] { "Account", "DrCr", "AcEditable", "ContraExp", "ActualFormula", "ExcludeFormula", "CalLValOn", "UniqueId" })
+            foreach (var key in new[] { "Account", "DrCr", "AcEditable", "ContraExp", "ActualFormula", "ExcludeFormula", "CalLValOn", "UniqueId", "MA_YN" })
                 values[key] = row.GetValueOrDefault(key);
         await WriteRowAsync(connection, transaction, line is null ? "SPExpense" : "SPExpenseLine", values, null, ct);
     }
@@ -884,6 +950,74 @@ public sealed class OrderService(Database database, IMetadataService metadata, P
         checkpoint.Reached("unapproval");
         await transaction.CommitAsync(ct);
         return await GetAsync(session, id, ct);
+    }
+
+    private void RequireClose(SessionResponse session) =>
+        Require(session.Capabilities.View && session.Capabilities.Approve && !session.ReadOnly && options.DevelopmentWritesApproved);
+
+    private static void RequireClosingApprover(SessionResponse session, Dictionary<string, string?> header) =>
+        Require(string.Equals(header.GetValueOrDefault("ApprovedBy")?.Trim(), session.Username.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    public async Task<IReadOnlyList<OrderCloseReason>> CloseReasonsAsync(SessionResponse session, string id, CancellationToken ct)
+    {
+        RequireClose(session);
+        var cutoff = await CutoffAsync(session, "view", ct);
+        await using var connection = await database.OpenAsync(false, ct);
+        var header = await LoadHeaderAsync(connection, null, session, id, ct);
+        CheckDate(session, header["V_Date"], cutoff);
+        RequireClosingApprover(session, header);
+        var reasons = await Database.QueryAsync(connection, null, """
+            SELECT Code,Name FROM dbo.Purchase_Closed_types
+            WHERE LTRIM(RTRIM(ISNULL(Code,'')))<>'' AND LTRIM(RTRIM(ISNULL(Name,'')))<>'' ORDER BY Name,Code
+            """, ct);
+        return reasons.Select(row => new OrderCloseReason(row["Code"]!.Trim(), row["Name"]!.Trim())).ToList();
+    }
+
+    public async Task CloseAsync(SessionResponse session, string id, CloseOrderRequest request, CancellationToken ct)
+    {
+        RequireClose(session);
+        if (string.IsNullOrWhiteSpace(request.ReasonCode) || request.ReasonCode.Length > 100 ||
+            string.IsNullOrWhiteSpace(request.Version) || request.CommandId == Guid.Empty)
+            throw new ApiFault(422, "close_reason_required", "Reload the order and choose a configured close reason.");
+        var viewCutoff = await CutoffAsync(session, "view", ct);
+        var saveCutoff = await CutoffAsync(session, "save", ct);
+        await using var connection = await database.OpenAsync(false, ct);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await LockWritesAsync(connection, transaction, session, ct);
+        var stored = await LoadAsync(connection, transaction, session, id, ct);
+        CheckDate(session, stored.Header["V_Date"], viewCutoff);
+        CheckDate(session, stored.Header["V_Date"], saveCutoff);
+        RequireClosingApprover(session, stored.Header);
+        var reason = request.ReasonCode.Trim();
+        var commandKey = Hash(new { Action = "order.close", session.Username, session.Company, session.Site,
+            session.Prefix, session.StartDate, session.EndDate, request.CommandId });
+        var digest = Hash(new { id, request.Version, reason });
+        var replay = await Database.QueryAsync(connection, transaction,
+            "SELECT PayloadHash FROM webpoc.Command WITH(UPDLOCK,HOLDLOCK) WHERE CommandKey=@key", ct, ("@key", commandKey));
+        if (replay.Count > 0)
+        {
+            if (replay[0]["PayloadHash"] != digest)
+                throw new ApiFault(409, "command_reused", "This close request was already used with different details.");
+            return;
+        }
+        if (stored.Version != request.Version)
+            throw new ApiFault(409, "stale_order", "The order changed. Reload it before closing.");
+        if (stored.Header.GetValueOrDefault("Closed") == "Y" || !stored.Lines.Any(line => line.GetValueOrDefault("Closed") != "Y"))
+            throw new ApiFault(409, "order_closed", "The order has no open lines to close.");
+        if (stored.Used || stored.Allocations.Count > 0)
+            throw new ApiFault(409, "order_locked", "Orders with downstream use, ledger postings or reel allocations cannot be closed in this POC.");
+        var reasons = await Database.QueryAsync(connection, transaction, """
+            SELECT Code FROM dbo.Purchase_Closed_types WHERE Code=@code AND LTRIM(RTRIM(ISNULL(Name,'')))<>''
+            """, ct, ("@code", reason));
+        if (reasons.Count != 1)
+            throw new ApiFault(422, "invalid_close_reason", "The selected ERP close reason is not available.");
+        await Database.ExecuteAsync(connection, transaction, """
+            UPDATE dbo.SOrdDet SET Closed='Y',ClosedType=@reason WHERE DocId=@id AND ISNULL(Closed,'N')<>'Y';
+            INSERT webpoc.Command(CommandKey,Username,PayloadHash,DocId) VALUES(@key,@user,@hash,@id);
+            INSERT webpoc.Audit(Username,Operation,RecordId) VALUES(@user,'order.close',@id);
+            """, ct, ("@id", id), ("@reason", reasons[0]["Code"]), ("@user", session.Username), ("@key", commandKey), ("@hash", digest));
+        checkpoint.Reached("close");
+        await transaction.CommitAsync(ct);
     }
 
     private static async Task LockWritesAsync(SqlConnection connection, SqlTransaction transaction, SessionResponse session, CancellationToken ct)

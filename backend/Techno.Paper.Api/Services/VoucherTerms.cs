@@ -9,6 +9,7 @@ namespace Techno.Paper.Api.Services;
 internal static class VoucherTerms
 {
     internal const string LookupPrefix = "terms-";
+    internal const string SalesInvoiceLookupPrefix = "invoice-other-terms-";
 
     private static string Identifier(string name) => Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z")
         ? $"[{name}]"
@@ -46,7 +47,8 @@ internal static class VoucherTerms
             if (row["Editor"] == "lookup" && VoucherTermLookup.Parse(row["DMHGQuery"]) is { } definition &&
                 await VoucherTermLookup.BindAsync(connection, transaction, definition, resource, ct) is { } source)
             {
-                var id = $"{LookupPrefix}{row["VType"]?.Trim()}-{row["Code"]}";
+                var prefix = resource == InvoiceService.InvoiceLookupResource ? SalesInvoiceLookupPrefix : LookupPrefix;
+                var id = $"{prefix}{row["VType"]?.Trim()}-{row["Code"]}";
                 if (!Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,60}\z"))
                     throw new ApiFault(409, "lookup_configuration", "A term lookup identifier requires review.");
                 row["LookupId"] = id;
@@ -59,7 +61,8 @@ internal static class VoucherTerms
     }
 
     internal static async Task ApplyAsync(List<Dictionary<string, string?>> terms, List<Dictionary<string, string?>> inputs,
-        string documentTable, Func<string, string, Task<(string? Code, string? Name)>> resolveLookup)
+        string documentTable, Func<string, string, Task<(string? Code, string? Name)>> resolveLookup,
+        IReadOnlyDictionary<string, VoucherPosting.ColumnShape>? saveInColumns = null)
     {
         if (terms.Select(t => t["Code"]).Distinct().Count() != terms.Count)
             throw new ApiFault(422, "unsupported_terms", "This terms configuration requires a reviewed extension.");
@@ -78,7 +81,9 @@ internal static class VoucherTerms
             var path = $"terms[{index}].Value";
             var label = term.GetValueOrDefault("Label") ?? "this term";
             var editor = term["Editor"];
-            if (term["TableName"]?.Trim() != documentTable || !string.IsNullOrWhiteSpace(term["SaveIn"]) ||
+            var saveIn = term["SaveIn"]?.Trim();
+            if (!string.Equals(term["TableName"]?.Trim(), documentTable, StringComparison.OrdinalIgnoreCase) ||
+                !string.IsNullOrEmpty(saveIn) && saveInColumns?.ContainsKey(saveIn) != true ||
                 editor == "unsupported" || editor == "lookup" && string.IsNullOrEmpty(term.GetValueOrDefault("LookupId")))
                 throw ApiFault.At(422, "unsupported_terms", $"The configuration for {label} requires administrator review.", path);
             if (term.GetValueOrDefault("LookupId") is { } lookupId)

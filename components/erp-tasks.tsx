@@ -79,7 +79,7 @@ export function TaskProvider({ children }: { children: React.ReactNode }) {
 	return <TaskContext.Provider value={{ inbox, types, error, busy, refresh, open }}>
 		{children}
 		<Dialog open={selected !== null} onOpenChange={value => { if (!value) setSelected(null); }}>
-			<DialogContent className="max-w-lg"><DialogHeader>
+			<DialogContent dismissOnOutside className="max-w-lg"><DialogHeader>
 				<DialogTitle className="break-words">{selected?.title}</DialogTitle>
 				<DialogDescription>{selected?.category} · {selected?.createdBy}</DialogDescription>
 			</DialogHeader><p className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">{selected?.body}</p></DialogContent>

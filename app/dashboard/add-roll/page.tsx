@@ -342,7 +342,7 @@ export default function AddRollPage() {
 								<Button
 									type="button"
 									onClick={generateQRCode}
-									className="bg-purple-600 hover:bg-purple-700 text-white shrink-0"
+									className="shrink-0"
 								>
 									Generate
 								</Button>
@@ -370,7 +370,6 @@ export default function AddRollPage() {
 					<div className="flex flex-col sm:flex-row gap-4 pt-4">
 						<Button
 							onClick={handleSubmit}
-							className="bg-purple-600 hover:bg-purple-700 text-white"
 						>
 							Add Paper Roll
 						</Button>

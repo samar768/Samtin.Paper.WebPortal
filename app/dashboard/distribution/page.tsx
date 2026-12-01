@@ -231,7 +231,7 @@ export default function DistributionPage() {
 
 							<Button
 								size="sm"
-								className="w-full bg-purple-600 hover:bg-purple-700 text-white"
+								className="w-full"
 							>
 								View Details
 							</Button>
@@ -452,7 +452,6 @@ export default function DistributionPage() {
 							</Button>
 							<Button
 								onClick={handleCreateDelivery}
-								className="bg-purple-600 hover:bg-purple-700"
 							>
 								Create Delivery
 							</Button>

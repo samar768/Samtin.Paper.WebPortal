@@ -1,17 +1,16 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import dynamic from 'next/dynamic';
-import { ChevronsUpDown, Plus, Search, X } from 'lucide-react';
+import { ChevronsUpDown, Search, X } from 'lucide-react';
 import { api, errorMessage } from '@/lib/poc-api';
-import { lookupSearchSchema, lookupResolveSchema, lookupResolver, type LookupDefinition, type LookupOption, type LookupSearch } from '@/lib/erp-lookups';
+import { lookupSearchSchema, lookupResolver, type LookupDefinition, type LookupOption, type LookupSearch } from '@/lib/erp-lookups';
+import { LookupCreateButton, LookupCreateDrawer, type LookupCreateBinding } from '@/components/erp-lookup-create';
 import { useSession } from '@/components/poc-session';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 
-const ErpMasterDrawer = dynamic(() => import('@/components/erp-master-drawer').then(module => module.ErpMasterDrawer), { ssr: false });
 
 function subscribeMobile(onChange: () => void) {
 	const query = window.matchMedia('(max-width: 639px)');
@@ -20,18 +19,26 @@ function subscribeMobile(onChange: () => void) {
 }
 const mobileSnapshot = () => window.matchMedia('(max-width: 639px)').matches;
 const serverMobileSnapshot = () => false;
+const unavailableReference = 'This reference is unavailable in the current lookup scope. It has not been cleared or replaced.';
 
-export function ErpLookup({ lookupId, id, label, value, onChange, disabled, required, validationError, validationPath }: {
-	lookupId: string; id: string; label: string; value: string | null; onChange: (key: string | null, label?: string) => void;
+export function ErpLookup({ lookupId, id, label, value, onChange, disabled, required, validationError, validationPath, filters, fallbackLabel }: {
+	lookupId: string; id: string; label: string; value: string | null; onChange: (key: string | null, label?: string, option?: LookupOption) => void;
 	disabled: boolean; required: boolean; validationError?: string; validationPath?: string;
+	/** Configured dependent filters (webpoc.LookupFilter); empty values are omitted. */
+	filters?: Record<string, string | null | undefined>;
+	/** Saved description shown when a retained value is outside the current lookup scope. */
+	fallbackLabel?: string | null;
 }) {
 	const session = useSession();
-	const scope = JSON.stringify({ username: session.username, contextVersion: session.contextVersion });
+	const activeFilters = Object.fromEntries(Object.entries(filters ?? {})
+		.filter((entry): entry is [string, string] => Boolean(entry[1]?.trim())).sort(([a], [b]) => a.localeCompare(b)));
+	const scope = JSON.stringify({ username: session.username, contextVersion: session.contextVersion,
+		...(Object.keys(activeFilters).length ? { filters: activeFilters } : {}) });
 	const identity = JSON.stringify([scope, lookupId, value]);
 	const popupId = useId();
 	const mobile = useSyncExternalStore(subscribeMobile, mobileSnapshot, serverMobileSnapshot);
 	const [open, setOpen] = useState(false);
-	const [creator, setCreator] = useState<{ masterId: string; title: string } | null>(null);
+	const [creator, setCreator] = useState<LookupCreateBinding | null>(null);
 	const masterApplied = useRef(false);
 	const [search, setSearch] = useState('');
 	const [page, setPage] = useState(0);
@@ -48,8 +55,7 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 		let disposed = false;
 		(value ? lookupResolver.resolve(scope, lookupId, value) : Promise.resolve(null)).then(option => {
 			if (disposed) return;
-			setSelection({ identity, option, error: value && !option
-				? 'This reference is unavailable in the current lookup scope. It has not been cleared or replaced.' : '' });
+			setSelection({ identity, option, error: value && !option ? unavailableReference : '' });
 		}).catch((failure: unknown) => {
 			if (!disposed) setSelection({ identity, option: null, error: errorMessage(failure) });
 		});
@@ -59,7 +65,10 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 		if (!open) return;
 		const controller = new AbortController();
 		const timer = setTimeout(() => {
-			api(`/value-help/${encodeURIComponent(lookupId)}/options?search=${encodeURIComponent(search)}&page=${page}`, lookupSearchSchema,
+			const query = new URLSearchParams({ search, page: String(page) });
+			for (const [name, filterValue] of Object.entries((JSON.parse(scope) as { filters?: Record<string, string> }).filters ?? {}))
+				query.set(`filter.${name}`, filterValue);
+			api(`/value-help/${encodeURIComponent(lookupId)}/options?${query}`, lookupSearchSchema,
 				{ signal: controller.signal, headers: { 'X-ERP-Context': session.contextVersion } })
 				.then(data => {
 					if (!controller.signal.aborted) {
@@ -70,8 +79,10 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 				});
 		}, 200);
 		return () => { clearTimeout(timer); controller.abort(); };
-	}, [open, lookupId, search, page, signature, session.contextVersion]);
-	const resolved = selection?.identity === identity ? selection : null;
+	}, [open, lookupId, search, page, signature, scope, session.contextVersion]);
+	const resolvedState = selection?.identity === identity ? selection : null;
+	const resolved = resolvedState && value && !resolvedState.option && resolvedState.error === unavailableReference && fallbackLabel
+		? { ...resolvedState, option: { key: value, label: fallbackLabel, cells: {} }, error: '' } : resolvedState;
 	const current = results?.signature === signature ? results : null;
 	const options = current?.data?.options ?? [];
 	const loading = open && current === null;
@@ -79,7 +90,7 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 	// Leave room for popup padding, both borders and a native vertical scrollbar.
 	const popupWidth = tableWidth ? Math.max(280, tableWidth + 48) : undefined;
 	function select(option: LookupOption) {
-		onChange(option.key, option.label);
+		onChange(option.key, option.label, option);
 		setSelection({ identity: JSON.stringify([scope, lookupId, option.key]), option, error: '' });
 		setOpen(false);
 	}
@@ -152,10 +163,8 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 		<div className="flex shrink-0 flex-wrap justify-between gap-1">
 			<div className="flex flex-wrap gap-1">
 				<Button variant="ghost" className="h-7 px-2 text-xs" disabled={!value} onClick={() => { onChange(null); setOpen(false); }}><X className="size-3" />Clear selection</Button>
-				{current?.data?.definition.create && !disabled && <Button variant="ghost" className="h-7 px-2 text-xs text-blue-700"
-					onClick={() => { masterApplied.current = false; setCreator(current.data!.definition.create!); setOpen(false); }}>
-					<Plus className="size-3" />Add new
-				</Button>}
+				{current?.data?.definition.create && !disabled && <LookupCreateButton binding={current.data.definition.create}
+					onCreate={binding => { masterApplied.current = false; setCreator(binding); setOpen(false); }} />}
 			</div>
 			<Button variant="outline" className="h-7 px-2 text-xs" onClick={() => setOpen(false)}>Cancel</Button>
 		</div>
@@ -163,7 +172,7 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 	return <div className="min-w-0">
 		{mobile ? <Dialog open={open} onOpenChange={changeOpen}>
 				<DialogTrigger asChild>{trigger}</DialogTrigger>
-				<DialogContent id={popupId} className="flex max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-3 p-4" onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}
+				<DialogContent id={popupId} dismissOnOutside className="flex max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-3 p-4" onOpenAutoFocus={(event) => { event.preventDefault(); searchRef.current?.focus(); }}
 					onCloseAutoFocus={(event) => { event.preventDefault(); triggerRef.current?.focus(); }}>
 					<DialogHeader className="shrink-0"><DialogTitle className="text-sm">{definition?.title ?? label}</DialogTitle>
 						<DialogDescription className="text-xs">Search and choose a reference. Only its code is saved.</DialogDescription></DialogHeader>
@@ -181,15 +190,8 @@ export function ErpLookup({ lookupId, id, label, value, onChange, disabled, requ
 		{resolved?.error && <p id={`${id}-lookup-error`} role="alert" className="mt-1 text-[10px] text-red-700">
 			{resolved.error} <button type="button" className="underline" onClick={retry}>Retry</button>
 		</p>}
-		{creator && <ErpMasterDrawer masterId={creator.masterId} mode="new"
-			onSaved={async record => {
-				lookupResolver.invalidate(scope, lookupId);
-				const resolved = await api(`/value-help/${encodeURIComponent(lookupId)}/resolve`, lookupResolveSchema,
-					{ method: 'POST', headers: { 'X-ERP-Context': session.contextVersion }, body: JSON.stringify({ keys: [record.id] }) });
-				const option = resolved.options.find(option => option.key === record.id);
-				if (!option) throw new Error('The saved master is not eligible for this lookup. Review its configuration before selecting it.');
-				masterApplied.current = true; select(option);
-			}}
+		{creator && <LookupCreateDrawer binding={creator} lookupId={lookupId} scope={scope} contextVersion={session.contextVersion}
+			onCreated={option => { masterApplied.current = true; select(option); }}
 			onClose={() => { setCreator(null); if (!masterApplied.current) setOpen(true); }}
 			onCloseAutoFocus={event => {
 				event.preventDefault();

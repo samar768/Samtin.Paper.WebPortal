@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { LoginNewsPanel } from '@/components/login-news-panel';
 import { Eye, EyeOff, Layers3, ShieldCheck } from 'lucide-react';
 import { api, errorMessage, authenticationSchema, setApiContext } from '@/lib/poc-api';
 
@@ -25,7 +26,8 @@ export default function LoginPage() {
 		finally { setBusy(false); }
 	}
 	return (
-		<main className="min-h-dvh bg-white flex flex-col items-center justify-center px-5 py-10 text-slate-700">
+		<main className="grid min-h-dvh bg-white text-slate-700 md:grid-cols-2">
+			<div className="flex items-center justify-center px-6 py-12 sm:px-10">
 			<div className="w-full max-w-[390px]">
 				<div className="text-center mb-8">
 					<div className="inline-flex items-center gap-2 text-2xl font-semibold tracking-tight text-slate-900"><span className="rounded-xl bg-blue-600 p-2 text-white"><Layers3 className="size-7" /></span>PaperSoft</div>
@@ -51,7 +53,7 @@ export default function LoginPage() {
 								</button></div>
 						</div>
 						{error && <p role="alert" className="text-xs text-red-700">{error}</p>}
-						<Button type="submit" className="w-full h-10 bg-blue-600 hover:bg-blue-700" disabled={busy}>
+						<Button type="submit" className="w-full h-10" disabled={busy}>
 							{busy ? 'Validating…' : 'Sign in'}
 						</Button>
 					</form>
@@ -59,6 +61,8 @@ export default function LoginPage() {
 				</section>
 				<p className="flex items-center justify-center gap-1.5 mt-5 text-[11px] text-slate-400"><ShieldCheck className="size-3.5" />Protected ERP workspace · Development POC</p>
 			</div>
+							</div>
+							<LoginNewsPanel />
 		</main>
 	);
 }

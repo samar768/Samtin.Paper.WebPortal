@@ -87,7 +87,7 @@ export default function CompanySelectionPage() {
 				{selected?.readOnly && <p className="text-xs text-amber-800">This financial year is read-only in the POC. Order creation, changes and deletion remain enabled only in the approved current context.</p>}
 				<div className="flex flex-wrap items-center justify-end gap-3">
 					{data.company && <Link className="text-xs text-slate-500 hover:underline" href="/dashboard">Return to workspace</Link>}
-					<Button type="submit" className="bg-blue-600 hover:bg-blue-700" disabled={busy || !selected?.available || !selectedSite}>{busy ? 'Opening…' : 'Open workspace'}</Button>
+					<Button type="submit" disabled={busy || !selected?.available || !selectedSite}>{busy ? 'Opening…' : 'Open workspace'}</Button>
 				</div>
 			</form>}
 		</section>

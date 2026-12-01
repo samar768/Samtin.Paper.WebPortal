@@ -36,6 +36,7 @@ Before changing a feature or shared component, consult the workspace [technical 
 
 ## UX and verification
 
+- A web master is complete only after its supported actions have been tested end to end against an approved writable development database. A build or a view-only check does not verify Add, Edit, or Delete.
 - Keep existing lookup grids/column widths. New master forms open in the shared right drawer; preserve lookup query/page, caller draft, canonical code and focus.
 - Support keyboard focus/close, explicit dirty-discard confirmation, busy guards, viewport containment and local scrolling. Print only authorized bounded datasets.
 - Validate each registered table's real CRUD/audit/limits, site isolation, independent permission denial, stale tokens, references and idempotency. Verify audit-on/off gaps, history access and enabled capture resumption.

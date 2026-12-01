@@ -1,0 +1,155 @@
+# Use the REST Client cookie jar or existing authenticated local development session.
+# Replace context with the current ERP context version. Do not save auth cookies or credentials here.
+@base = http://localhost:5107/api
+@context = REPLACE_WITH_CONTEXT_VERSION
+@invoice = REPLACE_WITH_URL_ENCODED_DOC_ID
+@buyer = REPLACE_WITH_ELIGIBLE_BUYER_KEY
+@item = REPLACE_WITH_ELIGIBLE_ITEM_KEY
+@voucher = REPLACE_WITH_OTHER_VOUCHER_CODE
+@version = REPLACE_WITH_DOCUMENT_VERSION
+@reel = REPLACE_WITH_REEL_KEY_FROM_SIR_REELS
+# Other, Reel and Sheet share every /invoices/{profile}/... route below; replace "other" with "reel" or "sheet".
+
+### Find invoices matching the independently authorized General menu
+GET {{base}}/invoices?profile=general&page=0&pageSize=25
+X-ERP-Context: {{context}}
+
+### Find Other invoices; addProfiles lists the invoice types the user may add (general, other, reel, sheet)
+GET {{base}}/invoices?profile=other&page=0&pageSize=25
+X-ERP-Context: {{context}}
+
+### Search configured Other item lookup (strict site list, menu-visible users)
+GET {{base}}/value-help/sio-items/options?page=0
+X-ERP-Context: {{context}}
+
+### Buyers eligible for a LOCAL against form (400 if the required form-scope filter is missing)
+GET {{base}}/value-help/sio-buyers/options?page=0&filter.form-scope=LOCAL
+X-ERP-Context: {{context}}
+
+### Against forms applied to the selected voucher
+GET {{base}}/value-help/sio-forms/options?page=0&filter.voucher={{voucher}}
+X-ERP-Context: {{context}}
+
+### List the Windows Other voucher options (403 without Other Add or in a read-only workspace)
+GET {{base}}/invoices/other/voucher-types
+X-ERP-Context: {{context}}
+
+### Start a new Other invoice with Windows defaults, provisional numbers, tax structure and terms
+GET {{base}}/invoices/other/new?voucher={{voucher}}
+X-ERP-Context: {{context}}
+
+### Read an editable Other invoice (version is required for update and delete)
+GET {{base}}/invoices/other/document?id={{invoice}}
+X-ERP-Context: {{context}}
+
+### Buyer side effects: Through, policy, credit position and pending orders
+GET {{base}}/invoices/other/reference?kind=party&key={{buyer}}
+X-ERP-Context: {{context}}
+
+### Approved Other orders with an open balance, then their lines
+GET {{base}}/invoices/other/orders?party={{buyer}}
+X-ERP-Context: {{context}}
+
+### Read a saved invoice using the same scope as Find
+GET {{base}}/invoices/record?profile=general&id={{invoice}}
+X-ERP-Context: {{context}}
+
+### Unknown invoice returns 404 in an authorized profile
+GET {{base}}/invoices/record?profile=general&id=NOT-A-SAVED-INVOICE
+X-ERP-Context: {{context}}
+
+### Get a fresh CSRF token for the authenticated session
+# @name invoiceCsrf
+GET {{base}}/csrf
+
+### Preview an eligible General draft without saving
+POST {{base}}/invoices/general/preview
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "buyer": "{{buyer}}",
+  "location": "local",
+  "lines": [{ "item": "{{item}}", "quantity": 2.125, "rate": 150.25 }]
+}
+
+### Recalculate an Other invoice without saving (amounts, taxes, totals, credit and pending confirmations)
+POST {{base}}/invoices/other/calculate
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "header": { "V_Type": "{{voucher}}", "PartyCode": "{{buyer}}", "SupplimentYN": "N", "Excise": "I" },
+  "lines": [{ "itemCode": "{{item}}", "qty": "2.5", "rate": "100" }]
+}
+
+### Save a new Other invoice. 409 confirmation_required lists Windows prompts; resend with their codes in "confirmations".
+POST {{base}}/invoices/other
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "idempotencyKey": "4b6b0f0e-9d1c-4d61-8f43-0a8f8b7c1d21",
+  "automaticReference": true,
+  "header": { "V_Type": "{{voucher}}", "V_Date": "2026-11-30", "PartyCode": "{{buyer}}", "SupplimentYN": "N",
+    "FormCode": "REPLACE", "Transporter": "REPLACE", "Excise": "I", "FromPlace": "REPLACE", "ToPlace": "REPLACE",
+    "VehicleNo": "MH12AB1234", "Godown": "REPLACE" },
+  "lines": [{ "itemCode": "{{item}}", "qty": "2.5", "rate": "100" }],
+  "terms": [{ "Code": "REPLACE", "ValueCode": "REPLACE" }],
+  "confirmations": []
+}
+
+### Save changes to an Other invoice (stale version returns 409)
+PUT {{base}}/invoices/other?id={{invoice}}
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "idempotencyKey": "0c1d7a52-2b8e-4f0a-9a63-5b3f1e2d4c10",
+  "version": "{{version}}",
+  "header": { "V_Type": "{{voucher}}", "RecId": "REPLACE", "V_Date": "2026-11-30", "PartyCode": "{{buyer}}", "SupplimentYN": "N",
+    "FormCode": "REPLACE", "Transporter": "REPLACE", "Excise": "I", "FromPlace": "REPLACE", "ToPlace": "REPLACE",
+    "VehicleNo": "MH12AB1234", "Godown": "REPLACE" },
+  "lines": [{ "lineNumber": "1", "itemCode": "{{item}}", "qty": "3", "rate": "100" }]
+}
+
+### Delete an Other invoice and every posting it created (204; 409 when locked or stale)
+DELETE {{base}}/invoices/other?id={{invoice}}&version={{version}}
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+
+
+### Reels available in stock for the row's item/BF/GSM/size/unit (all filters optional; key is DocId/ReelNo)
+GET {{base}}/value-help/sir-reels/options?page=0
+X-ERP-Context: {{context}}
+
+### Start a Reel invoice (Item Type P = Reel, S = Sheet)
+GET {{base}}/invoices/reel/new?voucher={{voucher}}
+X-ERP-Context: {{context}}
+
+### Recalculate a Reel invoice with a picked reel: the server fills item, BF, GSM, size and the reel's remaining weight
+POST {{base}}/invoices/reel/calculate
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "header": { "V_Type": "{{voucher}}", "PartyCode": "{{buyer}}", "SupplimentYN": "N", "Excise": "I", "SaleType": "P", "KantaWT": null },
+  "lines": [{ "rate": "50", "paper": { "reelFromDocId": "REPLACE_WITH_PART_BEFORE_SLASH", "reelNo": "REPLACE_WITH_PART_AFTER_SLASH" } }]
+}
+
+### Recalculate a Sheet invoice with a fresh row: ream weight = GSM × width × height × sheets / SheetConversion
+POST {{base}}/invoices/sheet/calculate
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{invoiceCsrf.response.body.$.token}}
+Content-Type: application/json
+
+{
+  "header": { "V_Type": "{{voucher}}", "PartyCode": "{{buyer}}", "SupplimentYN": "N", "Excise": "I" },
+  "lines": [{ "itemCode": "{{item}}", "pack": "2", "rate": "80",
+    "paper": { "gsmCode": "REPLACE", "size": "23", "height": "36", "sizeUnit": "Inch", "sheets": "500", "reams": "4", "grain": "L" } }]
+}

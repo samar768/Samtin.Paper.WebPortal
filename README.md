@@ -1,8 +1,10 @@
 # PaperSoft Sales Order POC
 
+**Sales Invoice pilot:** Authorized Reel, Sheet, Other and General menus open one invoice workspace. Search and open saved invoices under the active year/site; ambiguous historical General/Other invoices show as unresolved. In a writable workspace, the respective invoice menu's own Add grant exposes **Add General Invoice** (unsaved draft with SKU quantity/gross preview) or **Add Other Invoice** (unsaved three-tab draft with buyer and item entry). Saving and posting are not enabled. Run the updated API and portal together; no SQL script is needed. See the [Sales Invoice design](../.github/docs/technical-design/sales-invoice.md) and [HTTP examples](backend/Techno.Paper.Api/sales-invoices.http).
+
 Next.js/React frontend and a modular ASP.NET Core 10 API. The POC uses real ERP credentials, a protected dashboard, permission-aware Sales routes, SQL-backed orders and approved metadata-driven fields.
 
-The compact workspace pairs a scrollable charcoal desktop module rail with a white collapsible submenu, pale-blue selected pages and a blue active-module accent. Small screens retain the nine-dot module launcher and drawer rather than consuming entry space with an extra rail. The top-right profile menu uses a local sample avatar. Navigation follows `User_Permission.ReportFor` placement and `Parent` relationships, including Customized menus placed inside Sales. All active granted modules are shown; unimplemented transaction menus open an explicit informational page, not a simulated editor. Missing-parent entries remain hidden and surface a configuration warning.
+The compact workspace pairs a charcoal desktop module rail with a text-first submenu that overlays the workspace. Modules that do not fit on the rail are available under **More** at the bottom instead of scrolling the rail. The active module uses solid purple; the white submenu uses pale purple for expanded groups and light gray for selected or hovered items. Hover over the rail to reveal the current module's menu and move back to the workspace to dismiss it. The **Module menu** button also works without hover; Escape closes the panel, and it stays open while a menu control has visible focus. Small screens retain the nine-dot module launcher and tap-to-open drawer. The top-right profile menu uses a local sample avatar. Navigation follows `User_Permission.ReportFor` placement and `Parent` relationships, including Customized menus placed inside Sales. All active granted modules are available; unimplemented transaction menus open an explicit informational page, not a simulated editor. Missing-parent entries remain hidden and surface a configuration warning.
 
 **Company workspace:** verified credentials lead to company/financial-year selection before any modules load. Choices follow the Windows `Company`/`UserSite` rules: exact `SA`/`SUPER` identities see all companies; other users see only their company and site grants. One authorized site is automatic; multiple sites require selection. Existing company records represent company/year pairs; missing years are not invented. Only company 26 / FY 2026-27 / HO is write-approved; other available contexts are read-only.
 
@@ -35,7 +37,7 @@ If New Order opens with voucher selection unavailable after updating the portal,
 
 `SalesLineCalculator` is the shared server-authoritative decimal rule used by draft previews and Save. It follows archived Windows Sales behavior: MM/CM/INCH conversion, zero-counterpart-only weight/reel derivation, secondary weight **multiplied** by item conversion (3 decimal places), weight times manual rate (2 decimal places), and `Enviro.Sl_Order_Weight_round_to_places` for reel-derived weight. VB Format-style midpoint rounding is away from zero, also used by the configured expense calculator. Discounts/AgreedRate remain driven by existing allowlisted expense definitions; enabled or selected price-list workflows are still deferred rather than approximated. The reusable decimal tolerance rule and debounced-request helper can serve other transaction adapters; no JavaScript floating-point money formulas, dependency additions or SQL schema changes are involved.
 
-The shared `components/expense-editor.tsx` renders both order expenses/totals and item Tax dialogs. Expense labels take the flexible column; percentage/value and amount columns stay compact and right-aligned (80/112 px on small screens, 96/128 px on larger screens, including cell padding). Numeric values remain lossless editable strings, with existing per-field editability and validation highlighting. Calculated values remain readable when disabled; no totals, rounding or financial rules are changed. Future modules can pass the same expense-definition rows, change callback and optional validation-path/error mapping without importing Sales Order code.
+The shared `components/expense-editor.tsx` renders both order expenses/totals and item Tax dialogs. Right-click a header expense to open **Refresh**, **Exclude From Costing**, or **Show**. Show lists the full structure and debit/credit totals. Where the host passes a configured account lookup (Sales Invoice), each head with a debit/credit side whose `AcEditable` is not `N` gets an account lookup and a full-amount **Split** dialog, exactly as the Windows Structure Header and A/c's windows; Sales Order keeps Show read-only because it does not post. Refresh replaces the header draft with the current voucher template after confirmation and pins that revision until Save. Costing eligibility comes from the voucher's landed-value and expense-type flags, not a list of hardcoded heads. The server regenerates the formula from selected head codes; neither action saves the order. The line Tax dialog retains per-head inspection and its existing edit/preview controls.
 
 Thin native scrollbars are styled globally in `app/globals.css` for the page, menus, tables, dialogs and other scrollable controls, with stronger hover/keyboard-focus feedback. Shared color variables adapt to dark mode and the charcoal module rail; high-contrast mode retains system colors. The item table additionally uses `components/grid-scroll-viewport.tsx` for stronger feedback during scrolling and left/right shadows indicating remaining horizontal content. Shadows disappear at the corresponding boundary; resize/content measurements keep them current. Native mouse, touch, keyboard and scrollbar dragging remain intact. Fixed Item/Tax columns, validation focus and automatic entry rows are unchanged. New scroll containers inherit the global styling without a module-specific class.
 
@@ -164,26 +166,42 @@ Run `npm ci` at the repository root. Start the API from its project folder as ab
 
 Sign in and select a workspace in the portal, then click **Load current workspace** in Swagger. This pins the context revision for the API calls; load it again after deliberately switching workspaces. Expand **GET `/api/orders`**, click **Try it out**, then **Execute**. For write methods, use the portal URL and an isolated test database. Swagger obtains the existing CSRF token but does not bypass login, grants, context checks, or write restrictions.
 
-## Hosting on Render (development POC)
+## Utility → Manage User (local development)
 
+User Master opens a searchable, paginated User Maintenance directory. Use **Add User** in the toolbar or **Edit** and **Change Password** on an eligible user's row or profile. Change Password is an administrator-set replacement, not a self-service password change. Profiles have User Details, Roles & Permissions, More Information, and Settings tabs.
+
+In User Permission, select a module and choose **Edit** on a menu row. Set **View** to Active, Inactive, or Not granted, choose the separate **Add**, **Edit**, **Delete**, and **Print** flags, and save that row. Inactive retains the stored action flags; Not granted removes the grant. Sales links to this Utility feature; it does not own it.
+
+1. Apply [017-user-administration-audit.sql](backend/Techno.Paper.Api/sql/017-user-administration-audit.sql) manually to the approved disposable **control** database.
+2. Set `Poc:UserAdministrationAdministrator` to the approved login with the existing Utility → Manage User menu grants. It is unset by default.
+3. For permission edits only, run the API in `Development` with `Poc:EnableUserPermissionWrites=true` in the configured company/site. This does not enable Sales, account, or password writes. `Poc:DevelopmentWritesApproved=true` also permits permission editing and is needed for other account writes. `Poc:EnableLegacyUserPasswordWrites` separately gates account creation, password reset, and removal; leave it off unless testing those Windows-compatible operations.
+
+Passwords are case-insensitive and reversibly encoded for Windows compatibility; this is not production-ready credential storage. Reset requires an explicit new password. Removal disables future sign-in across companies and keeps the ERP user key, grants, and history; it is not a physical delete. Reset and removal revoke portal sessions, not already-running Windows sessions. Admin elevation, editing linked accounts, and the separate permission screens are not included. See the [technical design](../.github/docs/technical-design/user-administration.md) and [API examples](backend/Techno.Paper.Api/user-administration.http).
+
+## Hosting on Render (development POC)
 [render.yaml](render.yaml) defines two services: `paper-api` (private, Docker, built from [backend/Techno.Paper.Api](backend/Techno.Paper.Api/Dockerfile)) and `samtin-paper-webportal` (public Next.js). The portal reaches the API at `http://paper-api:10000` through `POC_API_URL`; the API is not publicly addressable.
 
 The API refuses non-Development startup unless `Poc:AllowHostedDevelopmentDatabase` is `true`. Only the Render API service sets it. Enter `Poc__ControlConnection` and `Poc__TransactionConnection` as secrets in the Render dashboard, pointing only at an approved development database. `Poc__PublicOrigin` must equal the portal's public URL, or the API rejects requests with `invalid_origin`. If Render gives the portal a different hostname, update both `Poc__PublicOrigin` and the `render.yaml` value.
 
-## New fields without deployment
+## Test against the MonsterASP API
+
+The [MonsterASP profile](monsterasp.env) points the local portal at `https://erpservices.runasp.net`. It does not replace the default local API or any local API settings.
+
+1. Enable and verify [HTTPS for the API hostname](https://help.monsterasp.net/domains-https/https/lets-encrypt). `GET /` returning 404 is expected; `GET https://erpservices.runasp.net/api/csrf` should return 200. Do not send ERP credentials over HTTP or disable certificate checks.
+2. Stop the regular Next.js dev server (both modes use the same dev build directory). In a terminal without a `POC_API_URL` override, run `npm run dev:hosted` and open [127.0.0.1:3001](http://127.0.0.1:3001). The different browser host keeps cookies separate from the documented `localhost:3000` local mode. The local .NET API can stay running.
+3. Check [the portal's proxied CSRF route](http://127.0.0.1:3001/api/poc/csrf). For sign-in on a dedicated hosted test API, set `Poc__PublicOrigin` to `http://127.0.0.1:3001` in MonsterASP and restart the API before using an approved test account. The API accepts only one write origin, so do not replace the origin of an active deployed portal. Keep development business writes disabled for the smoke test.
+4. To return to local development, stop the hosted-mode Next.js server and run `npm run dev -- --hostname localhost --port 3000`. If deploying the portal itself, set `POC_API_URL` to the verified HTTPS API URL in the portal host's build environment and set `Poc__PublicOrigin` on the API to the deployed portal's exact HTTPS origin.
+
+See the [hosted portal verification design](../.github/docs/technical-design/hosted-portal-verification.md).
+
+## Utility > Transaction Builder
 
 Only approved optional scalar columns on `SOrd`/`SOrdDet` are eligible. Newly added columns are **not** automatically public.
 
-1. Apply reviewed database DDL outside the application.
-2. As the metadata administrator, GET `/api/poc/metadata/discover`.
-3. POST `/api/poc/metadata/activate` with a current CSRF token and, for example:
-
-   ```json
-   {"section":"header","column":"WebPocReference","label":"Web reference","permission":"A"}
-   ```
-
-4. Repeat for `{"section":"lines","column":"WebPocMeasure","label":"Web measurement","permission":"A"}`.
-5. Reopen the editor. Defaults, rendering, validation, GET, create and update share the active contract. Old open forms receive a metadata conflict rather than silently dropping fields.
+1. Deploy [018-transaction-builder.sql](backend/Techno.Paper.Api/sql/018-transaction-builder.sql) to the approved development transaction database. No order data or legacy menu grants are changed. Adding a physical column remains a separate reviewed deployment.
+2. Sign in as the configured `Poc:MetadataAdministrator` with Sales View in a writable workspace. Open **Utility > Transaction Builder**. Publishing also requires `Poc:DevelopmentWritesApproved`.
+3. Configure eligible fields under Header or Lines, optionally add supported defaults or validations, then publish. Previously activated fields seed the first draft. Use the Builder instead of the legacy activation endpoint after migration.
+4. Bind additional fields in the Sales Order layout before requiring user input. The two demo fields have explicit pilot placements when published. Reopen the editor after a publish; old drafts receive a metadata conflict.
 
 `A` means authorized Sales users, still subject to action rights; `M` restricts the field to the metadata administrator. Supported extension types: nullable SQL integer types, bit, date/datetime/datetime2, bounded character columns up to 4,000 storage bytes (2,000 Unicode characters), and decimal/numeric up to precision 28/scale 8. Values are scalar strings or explicit null; SQL Unicode lengths, decimal scale and legacy code-page representability are validated. Only literal defaults are interpreted, never SQL expressions.
 
@@ -234,6 +252,10 @@ The support-table width check now permits 40-400 px for the exact Windows item G
 
 **Adding an ordinary lookup:** deploy a reviewed `webpoc` source view, a definition, column rows and a binding to an already-authorized field. Reuse the same control/service: no duplicate React lookup or endpoint is needed. Select the appropriate reviewed scope (`list`, `code` or `none`); a definition never grants module access. A new module needs its access-policy adapter once and must expose the binding in its metadata. New business filtering or foreign-key rules require deliberate implementation, not a configuration bypass.
 
+**Create from a lookup:** register an approved `LookupId → MasterId` pair in the existing `webpoc.LookupMaster` configuration. Both single- and multi-select controls use that binding. Existing BF and GSM bindings need no migration. For the Sales finished-item lookup, apply [022](backend/Techno.Paper.Api/sql/022-sales-item-lookup-create.sql) after 020 and 021 and restart the API with Item Master enabled. Users need Item Master Add permission. See [create from value help](../.github/docs/technical-design/lookup-create.md) for lookup eligibility and unsupported choices.
+
+For Sales header **Buyer**, **Consignee**, and **Delivery To**, apply [023](backend/Techno.Paper.Api/sql/023-sales-customer-lookup-create.sql) on the approved development database and restart the API. **Add new** requires Accounts Master Add permission and creates a customer account for the active site. Against Form and the fixed header choices remain select-only.
+
 The browser sends lookup IDs, search/page values and keys, **never SQL**. The server checks registered views/columns, parameterizes values, enforces Sales View/current workspace access and bounds search results. The Party source deliberately preserves the existing `SiteList` rule; it does not introduce Windows Nature/Active/distributor filters or change order validation.
 
 Search waits 200 ms and uses server paging (25 rows by default). Description resolution batches up to 100 keys; its 30-second cache is scoped by username/workspace/lookup and bounded to 500 entries. Failures are not cached; Retry invalidates the cache without allowing older in-flight results to overwrite newer descriptions. Configuration edits are reflected by fresh requests/reopening or refreshing the page, not live push updates; cached descriptions may remain for their TTL.
@@ -283,7 +305,19 @@ Focused master verification:
 
 Windows' shorter Godown/Classification/Machine input limits are configured separately from physical SQL column lengths using `MasterField.MaxLength`. New revisions preserve these limits and `MasterDefinition.Scope`. Site-specific list/get/print/edit/delete/history queries enforce the selected site; Name uniqueness is per site. Site is server-owned and inserted automatically. Existing rows with missing sites are not reassigned or exposed across sites. Machine's existing 10-character primary key is retained; other registered keys remain six characters. Audit/command record-ID storage is widened to ten characters without changing nullability, data or primary keys.
 
-Unit is intentionally not registered: `UnitMast.Unit`, not its generated `Code`, is the physical primary key, so description edits are relationship changes. Designation, Bin, Tariff, VAT, Item Category/Group, Policy, Item and Party remain deliberate future handlers; they have additional fields, validations, relationships or dependent writes. Their existing menus remain marked unavailable. No Machine-module full equipment screen is replaced by the basic Master-module registration.
+Unit is intentionally not registered: `UnitMast.Unit`, not its generated `Code`, is the physical primary key, so description edits are relationship changes. Designation, Bin, Tariff, Item Category, Policy and Purchase Rate List still require additional handlers. The Customer Account lookup form is create-only, not full Accounts Master maintenance. No Machine-module full equipment screen is replaced by the basic Master-module registration.
+
+### Item Group Master (development)
+
+After 023, deploy [024-item-group-master.sql](backend/Techno.Paper.Api/sql/024-item-group-master.sql) explicitly on the approved development business database and run the matching API. Open **Master → Item → Item Group Master**. Use the existing menu grants to search, view, add, edit, delete, and print the filtered list. Groups in use can change category only within the same item type and cannot be deleted. See the [technical design](../.github/docs/technical-design/item-group-master.md).
+
+### VAT Code Master
+
+After verifying the target schema and grants and deploying the matching API, explicitly run [019-vat-code-master.sql](backend/Techno.Paper.Api/sql/019-vat-code-master.sql) on the approved development business database. It requires 013 and does not run on startup. Users with the existing **Master → Item → Vat Code Master** grant can then open `/dashboard/masters/vat-codes`. The shared grid and drawer search and maintain descriptions and manual VAT codes; an Item reference prevents deletion. No Sales lookup creation or print action is added. Accounts with desktop field permission overrides for this menu must use Windows until those overrides are supported.
+
+### Item Master (development)
+
+After 015, explicitly apply [020-item-master-core.sql](backend/Techno.Paper.Api/sql/020-item-master-core.sql) and [021-item-master-details.sql](backend/Techno.Paper.Api/sql/021-item-master-details.sql) to the approved development business database. Set `Poc:EnableItemMaster` to `true` in the local API settings and restart the API. Open **Master → Item → Item Master** using an existing Item Master grant; Add and Edit also require the approved writable company/site. **Add Item** offers **Save & open** for quick creation or **Continue to full form** to set paper details, Approved Vendors, and Specifications before saving. The read-only **Stock Summary** tab also requires the desktop Stock Summary group and Accounts Stock Report grant. It shows current-site FIFO balances for the active financial year; it does not offer voucher drilldown or rate adjustments. BOM remains unchanged by web saves. See the [request examples](backend/Techno.Paper.Api/Techno.Paper.Api.http).
 
 **Audit:** detailed portal old/new-value capture defaults **on for all 11 masters**. [014-master-audit-policy.sql](backend/Techno.Paper.Api/sql/014-master-audit-policy.sql) is a reviewed per-master configuration template: select `@MasterId` and `@CaptureValues`. This is administrator SQL configuration, not a new browser permissions/configuration screen. Changes apply to subsequent commands and stale form metadata must be refreshed. Existing history is never removed by disabling capture. Minimum actor/time/operation history remains on for reliable creator attribution and key allocation; normal records and idempotent response snapshots still contain business values.
 

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { CheckCheck, Copy, Paperclip, Pencil, Plus, Printer, ReceiptText, Save, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/confirm-dialog';
 import { OrderField, fieldLabel } from '@/components/order-field';
 import { VoucherTermsEditor } from '@/components/voucher-terms-editor';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -14,6 +15,8 @@ import { useSession } from '@/components/poc-session';
 import { OrderApproval } from '@/components/order-approval';
 import { ExpenseEditor } from '@/components/expense-editor';
 import { GridScrollViewport } from '@/components/grid-scroll-viewport';
+import { TransactionFields, TransactionHeading } from '@/components/transaction-form';
+import { VoucherTypeField } from '@/components/voucher-type-field';
 import { QuantityToleranceEditor, toleranceSchema } from '@/components/quantity-tolerance-editor';
 import { useDebouncedCalculation } from '@/lib/use-debounced-calculation';
 import { applyCalculation, calculationSignature, itemExpenseCalculationSignature, retainCalculatedExpenseAmounts, type DraftCalculation } from '@/lib/order-calculation';
@@ -31,7 +34,8 @@ import { newSalesOrderHref } from '@/lib/sales-workspace-route';
 const lineTemplateSchema = z.object({ values: rowSchema, expenses: z.array(rowSchema) });
 const itemExpenseDefaultsSchema = z.array(z.object({ expCode: z.string(), per: z.string(), amount: z.string() }));
 const calculationSchema = z.object({ header: rowSchema, lines: z.array(rowSchema),
-	headerExpenses: z.array(rowSchema), lineExpenses: z.array(z.array(rowSchema)) });
+	headerExpenses: z.array(rowSchema), lineExpenses: z.array(z.array(rowSchema)),
+	headerExpenseTemplateVersion: z.string().nullish() });
 type LineTemplate = z.infer<typeof lineTemplateSchema>;
 const lineLimit = 100;
 function itemColumnWidth(field: Field) {
@@ -54,7 +58,7 @@ function OrderPdfPreview({ id, disabled }: { id: string | null; disabled: boolea
 				<Printer className="size-3.5" />Print PDF
 			</Button>
 		</DialogTrigger>
-		{open && id && <DialogContent className="flex h-[min(90dvh,60rem)] flex-col gap-3 p-4 sm:max-w-5xl">
+		{open && id && <DialogContent dismissOnOutside className="flex h-[min(90dvh,60rem)] flex-col gap-3 p-4 sm:max-w-5xl">
 			<DialogHeader className="pr-10">
 				<DialogTitle>Sales Order report</DialogTitle>
 				<DialogDescription>Preview the saved order without leaving the ERP.</DialogDescription>
@@ -108,6 +112,7 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 	const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 	const [notice, setNotice] = useState('');
 	const [busy, setBusy] = useState(false);
+	const { confirm, dialog } = useConfirmDialog();
 	const [dirty, setDirty] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 	const [approvalRevision, setApprovalRevision] = useState(0);
@@ -213,9 +218,47 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 		entry?.focus();
 		entry?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 	}
+	async function changeHeaderStructure(excluded?: string[]) {
+		if (!order || !metadata || !canWrite || busy) return;
+		const refresh = excluded === undefined;
+		if (refresh && !await confirm({
+			title: 'Refresh header expenses?', confirmLabel: 'Refresh',
+			message: 'Replace the header expense rules and values with the current voucher configuration? Item expense rules and other order details are kept.',
+		})) return;
+		const draft = refresh ? { ...order, headerExpenses: [], headerExpenseChanges: undefined }
+			: { ...order, headerExpenseChanges: { ...order.headerExpenseChanges, excludedCostingHeads: excluded } };
+		const signature = calculationSignature(draft, metadata);
+		const { request } = JSON.parse(signature);
+		setBusy(true); setError('');
+		try {
+			const result = await api('/orders/draft-calculation', calculationSchema, {
+				method: 'POST', body: JSON.stringify({ ...request, refreshHeaderExpenses: refresh }),
+			});
+			const calculatedDraft = applyCalculation(draft, metadata, signature, result);
+			if (refresh) {
+				if (!result.headerExpenseTemplateVersion) throw new Error('The server did not return an expense template revision.');
+				changed({ ...calculatedDraft, headerExpenseChanges: { templateVersion: result.headerExpenseTemplateVersion } });
+			} else changed(calculatedDraft);
+			setFieldErrors(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => !key.startsWith('headerExpenses['))));
+			const includesPosting = result.headerExpenses.some(row => row.Account?.trim() || row.ContraExp?.trim() ||
+				(row.DrCr ?? row.DRCR)?.trim() || row.MA_YN?.trim().toUpperCase() === 'Y');
+			setNotice(includesPosting
+				? `${refresh ? 'Header expenses refreshed.' : 'Costing exclusions applied.'} Preview only: this configuration requires ledger posting, which the portal does not support for Sales Orders.`
+				: refresh ? 'Header expenses refreshed. Save the order to keep the new rules.' : 'Costing exclusions applied to the draft.');
+		} catch (failure) {
+			const message = errorMessage(failure);
+			setError(message);
+			if (!refresh) throw new Error(message);
+		} finally {
+			setBusy(false);
+		}
+	}
 	async function selectVoucher(code: string) {
 		if (!order || order.id || busy || code === order.header.V_Type) return;
-		if (dirty && !window.confirm('Changing voucher type discards this unsaved draft. Continue?')) return;
+		if (dirty && !await confirm({
+			tone: 'danger', title: 'Change voucher type?', confirmLabel: 'Change',
+			message: 'Changing voucher type discards this unsaved draft. Continue?',
+		})) return;
 		setBusy(true); setError('');
 		try {
 			const query = new URLSearchParams({ voucherType: code });
@@ -261,7 +304,7 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 		setBusy(true); setError(''); setFieldErrors({}); setNotice('');
 		try {
 			requestKey.current ??= crypto.randomUUID();
-			const payload = savePayload(orderPayload(order), metadata, requestKey.current, !order.id && automaticReference);
+			const payload = savePayload(orderPayload(order), metadata, requestKey.current, !order.id && automaticReference, order.headerExpenseChanges);
 			const signature = JSON.stringify(payload);
 			if (!preview && beforePendingSave.current && beforePendingSave.current !== signature) {
 				throw new Error('The previous save has an uncertain result. Reload the list and check whether it succeeded before submitting changed data.');
@@ -271,7 +314,8 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 				order.id ? `/orders/${encodeURIComponent(order.id)}` : '/orders', orderSchema, {
 				method: preview || !order.id ? 'POST' : 'PUT', body: signature,
 			});
-			setOrder(withEntryRow(orderDraft(saved), lineTemplate, canWrite)); setTaxEditor(null); setToleranceEditor(null);
+			setOrder(withEntryRow({ ...orderDraft(saved), ...(preview ? { headerExpenseChanges: order.headerExpenseChanges } : {}) },
+				lineTemplate, canWrite)); setTaxEditor(null); setToleranceEditor(null);
 			setCalculationFailure(null);
 			if (preview) { setDirty(true); setNotice('Calculated and validated by the server. Not saved.'); }
 			else {
@@ -310,7 +354,10 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 		finally { setBusy(false); }
 	}
 	async function remove() {
-		if (!order?.id || !window.confirm(`Permanently delete order ${order.header.RecId}?`)) return;
+		if (!order?.id || !await confirm({
+			tone: 'danger', title: 'Delete sales order?', confirmLabel: 'Delete',
+			message: `Permanently delete order ${order.header.RecId}?`,
+		})) return;
 		setBusy(true); setError('');
 		try {
 			await api(`/orders/${encodeURIComponent(order.id)}`, emptySchema, {
@@ -330,7 +377,10 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 	const activeItemCount = order.items.filter((item) => !item.entryOnly).length;
 	const toleranceFields = metadata.fields.filter((field) => field.section === 'lines' &&
 		['tl_excessqty', 'tl_shortageqty'].includes(field.key.toLowerCase()));
-	const lineFields = metadata.fields.filter((field) => field.section === 'lines' && !toleranceFields.includes(field) && isVisibleOrderField(field));
+	const lineFields = metadata.fields.filter((field) => field.section === 'lines' && !toleranceFields.includes(field) &&
+		(field.placementRequired ? field.key === 'WebPocMeasure' : isVisibleOrderField(field)));
+	const additionalReference = metadata.fields.find((field) =>
+		field.section === 'header' && field.placementRequired && field.key === 'WebPocReference');
 	const itemSummary = summarizeOrderItems(order.items);
 	const itemWidths = lineFields.map(itemColumnWidth);
 	const itemDataWidth = itemWidths.reduce((total, width) => total + width, 80);
@@ -358,11 +408,10 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 		id: 'save', label: 'Save order', icon: Save, disabled: !dirty, onSelect: () => void submit(false),
 	} : undefined;
 	return <div ref={workspaceRef} className="space-y-3">
-		<div className="flex flex-wrap justify-between gap-3 items-center">
-			<div><Link className="text-xs text-blue-600" href="/dashboard/sale-order">← Sales orders</Link>
-				<h1 className="text-xl text-slate-900 font-semibold mt-1">{order.id ? `Order ${order.header.RecId}` : 'New sales order'}</h1>
-				<p className="text-[11px] text-slate-400">{dirty ? 'Unsaved changes' : order.id ? 'Persisted record' : 'Server-generated template'} · {voucherCode}</p></div>
-		</div>
+		{dialog}
+		<TransactionHeading href="/dashboard/sale-order" backLabel="Sales orders" title={order.id ? `Order ${order.header.RecId}` : 'New sales order'}>
+			{dirty ? 'Unsaved changes' : order.id ? 'Persisted record' : 'Server-generated template'} · {voucherCode}
+		</TransactionHeading>
 		{error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
 		{liveFailure && <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-xs text-red-700">{liveFailure.message}</p>}
 		{liveSignature && !liveFailure && <p role="status" className="text-[11px] text-slate-500">
@@ -378,23 +427,14 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 			{' · '}{order.id ? 'Final' : 'Provisional - not reserved until Save'}
 			{!order.id && <span>{' · '}{automaticReference ? 'Automatic order reference' : 'Manual order reference'}</span>}
 		</p>
-		<section className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
-			<h2 className="font-semibold text-xs text-slate-900">Order details</h2>
-			<div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
-				<label className="block space-y-1 text-[11px] text-slate-500">
-					<span>Voucher type</span>
-					<select className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground"
-						value={voucherCode} disabled={disabled || Boolean(order.id) || !voucherTypes?.length} onChange={event => void selectVoucher(event.target.value)}>
-						{!voucherTypes?.some(voucher => voucher.code === voucherCode) && <option value={voucherCode}>{voucherCode}</option>}
-						{voucherTypes?.map(voucher => <option key={voucher.code} value={voucher.code}>
-							{voucher.label} ({voucher.code}){voucher.canSave ? '' : ' - Preview only'}
-						</option>)}
-					</select>
+		<TransactionFields title="Order details">
+				<VoucherTypeField value={voucherCode} options={voucherTypes} disabled={disabled || Boolean(order.id) || !voucherTypes?.length}
+					onChange={value => void selectVoucher(value)}>
 					{!order.id && voucherTypes === null && <span className="block text-amber-800" role="status">
 						Voucher selection is unavailable. You can continue with the default voucher.
 					</span>}
-				</label>
-				{metadata.fields.filter((field) => field.section === 'header' && isVisibleOrderField(field)).map((field) =>
+				</VoucherTypeField>
+				{metadata.fields.filter((field) => field.section === 'header' && !field.placementRequired && isVisibleOrderField(field)).map((field) =>
 					<OrderField key={field.key} field={field} disabled={disabled} value={order.header[field.key] ?? null}
 						validationPath={`header.${field.key}`} validationError={displayedErrors[`header.${field.key}`]}
 						onChange={(value) => {
@@ -402,8 +442,15 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 							if (field.key === 'RecId') setAutomaticReference(!value?.trim());
 							changed((previous) => ({ ...previous, header: { ...previous.header, [field.key]: value } }));
 						}} />)}
-			</div>
-		</section>
+		</TransactionFields>
+		{additionalReference && <section className="rounded-lg border border-slate-200 bg-white p-3">
+			<OrderField field={additionalReference} disabled={disabled} value={order.header[additionalReference.key] ?? null}
+				validationPath={`header.${additionalReference.key}`} validationError={displayedErrors[`header.${additionalReference.key}`]}
+				onChange={(value) => {
+					edited(`header.${additionalReference.key}`);
+					changed((previous) => ({ ...previous, header: { ...previous.header, [additionalReference.key]: value } }));
+				}} />
+		</section>}
 		<section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
 			<div className="flex justify-between items-center p-3 border-b border-slate-200">
 				<div><h2 className="font-semibold text-slate-900">Items <span className="text-slate-400 font-normal">({activeItemCount})</span></h2>
@@ -481,6 +528,8 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 		<div className="grid gap-3 xl:grid-cols-2">
 			<section className="min-w-0 rounded-lg border border-slate-200 bg-white p-3 space-y-2"><h2 className="font-semibold text-xs">Expenses and totals</h2>
 				<ExpenseEditor label="Order expenses and totals" rows={order.headerExpenses} disabled={disabled} path="headerExpenses" errors={displayedErrors} onEdit={edited}
+					headerActions={{ onRefresh: () => void changeHeaderStructure(), onExclude: changeHeaderStructure,
+						allocations: order.headerExpenseAllocations ?? undefined }}
 					onChange={(rows) => changed({ ...order, headerExpenses: rows })} />
 				<p className="text-[10px] text-amber-700">Legacy SORD: Bill / Net can remain zero. Gross Amount is the primary total.</p>
 			</section>
@@ -523,8 +572,11 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 				<DialogFooter><Button variant="outline" onClick={() => setTaxEditor(null)}>{canWrite ? 'Cancel' : 'Close'}</Button>
 					{canWrite && <Button variant="outline"
 						disabled={busy || taxIndex < 0 || !order.items.some(item => item.key !== taxEditor?.key && !item.entryOnly) ||
-							Boolean(taxEditor?.dirty && !taxPreview?.rows)} onClick={() => {
-							if (!taxEditor || !window.confirm('Apply matching expense rates to all other order lines?')) return;
+							Boolean(taxEditor?.dirty && !taxPreview?.rows)} onClick={async () => {
+							if (!taxEditor || !await confirm({
+								title: 'Apply rates to all lines?', confirmLabel: 'Apply',
+								message: 'Apply matching expense rates to all other order lines?',
+							})) return;
 							const rows = taxPreview?.rows ?? taxEditor.expenses;
 							setFieldErrors(previous => Object.fromEntries(Object.entries(previous)
 								.filter(([path]) => !/^items\[[^\]]+\]\.expenses/.test(path))));
@@ -532,7 +584,7 @@ export default function OrderWorkspace({ id, copyFrom, active, onStatus, onSaved
 								applyItemExpenseRatesToAll(previous, taxEditor.key, rows), lineTemplate, canWrite));
 							setTaxEditor(null);
 						}}>Apply rates to all</Button>}
-					{canWrite && <Button className="bg-blue-600 hover:bg-blue-700"
+					{canWrite && <Button
 						disabled={busy || taxIndex < 0 || Boolean(taxEditor?.dirty && !taxPreview?.rows)} onClick={() => {
 						if (!taxEditor) return;
 						if (taxEditor.dirty && taxPreview?.rows) {

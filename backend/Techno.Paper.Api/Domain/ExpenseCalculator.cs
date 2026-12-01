@@ -88,8 +88,41 @@ public static class ExpenseCalculator
         return Calculate(definitions, inputs, totals.GetValueOrDefault("IV", gross), "headerExpenses", complete, totals);
     }
 
+    internal static List<Dictionary<string, string?>> WithCostingExclusions(
+        List<Dictionary<string, string?>> definitions, List<string>? excluded)
+    {
+        if (excluded is null) return definitions;
+        var target = definitions.FindIndex(row => string.Equals(row.GetValueOrDefault("CalLValOn")?.Trim(), "Y", StringComparison.OrdinalIgnoreCase));
+        ApiFault Invalid() => new(422, "invalid_costing_exclusion", "Select only configured expense heads above the landed-value rule.");
+        if (target < 0 || excluded.Count > target || excluded.Any(string.IsNullOrWhiteSpace))
+            throw Invalid();
+        var requested = excluded.Select(code => code.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var heads = definitions.Take(target).Where(row => string.Equals(row.GetValueOrDefault("ExpType")?.Trim(), "A", StringComparison.OrdinalIgnoreCase)
+            && requested.Contains(row.GetValueOrDefault("ExpCode")?.Trim() ?? "")).ToList();
+        if (requested.Count != excluded.Count || heads.Count != requested.Count) throw Invalid();
+        var references = heads.Select(row => row.GetValueOrDefault("ExpShortCode")?.Trim()).ToList();
+        if (references.Any(code => string.IsNullOrEmpty(code))) throw Invalid();
+
+        var result = definitions.ToList();
+        var costing = new Dictionary<string, string?>(result[target], StringComparer.OrdinalIgnoreCase);
+        var previousExclusion = costing.GetValueOrDefault("ExcludeFormula");
+        var actual = costing.GetValueOrDefault("ActualFormula");
+        if (!string.IsNullOrWhiteSpace(previousExclusion) && string.IsNullOrWhiteSpace(actual))
+            throw new ApiFault(422, "invalid_costing_formula", "The saved costing rule has no original formula.");
+        actual = string.IsNullOrWhiteSpace(actual) ? costing.GetValueOrDefault("FormulaString")?.Trim() : actual.Trim();
+        if (string.IsNullOrWhiteSpace(actual))
+            throw new ApiFault(422, "invalid_costing_formula", "The landed-value rule has no calculation formula.");
+        var subtraction = references.Count == 0 ? "" : $" - ({string.Join("+", references.Select(code => $"[{code}]"))})";
+        costing["ActualFormula"] = actual;
+        costing["ExcludeFormula"] = subtraction;
+        costing["FormulaString"] = actual + subtraction;
+        result[target] = costing;
+        return result;
+    }
+
+    // Windows DMStructure decides amount/rate from the opening bracket and accepts either closer, e.g. "[TCS}".
     private static readonly Regex FormulaToken = new(
-        @"\G\s*(\[[A-Z0-9_ -]+\]|\{[A-Z0-9_ -]+\}|ROUND|[0-9]+(?:\.[0-9]+)?|[()+,\-])",
+        @"\G\s*([\[{][A-Z0-9_ -]+[\]}]|ROUND|[0-9]+(?:\.[0-9]+)?|[()+,\-])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static decimal Evaluate(string formula, Dictionary<string, decimal> amounts, Dictionary<string, decimal> rates, string head)

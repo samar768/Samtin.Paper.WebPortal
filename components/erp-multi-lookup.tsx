@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useSession } from '@/components/poc-session';
+import { LookupCreateButton, LookupCreateDrawer, type LookupCreateBinding } from '@/components/erp-lookup-create';
 import { lookupResolver, lookupSearchSchema, type LookupSearch } from '@/lib/erp-lookups';
 import { api, errorMessage } from '@/lib/poc-api';
-import { applyLegacySelection, parseLegacySelection, serializeLegacySelection, updateLegacySelection } from '@/lib/legacy-selections';
+import { applyLegacySelection, checkLegacySelection, parseLegacySelection, sameLegacySelection, updateLegacySelection } from '@/lib/legacy-selections';
 
 export function ErpMultiLookup({ lookupId, id, label, value, disabled, required, maxLength, validationError, onChange }: {
 	lookupId: string; id: string; label: string; value: string | null; disabled: boolean;
@@ -18,7 +19,10 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 	const scope = JSON.stringify({ username, contextVersion });
 	const popupId = useId();
 	const searchRef = useRef<HTMLInputElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(false);
+	const [creator, setCreator] = useState<LookupCreateBinding | null>(null);
+	const pickerOpen = open && !disabled && !creator;
 	const [search, setSearch] = useState('');
 	const [page, setPage] = useState(0);
 	const [attempt, setAttempt] = useState(0);
@@ -45,7 +49,7 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 		return () => { cancelled = true; };
 	}, [scope, lookupId, value, identity]);
 	useEffect(() => {
-		if (!open) return;
+		if (!pickerOpen) return;
 		const controller = new AbortController();
 		const timer = setTimeout(() => {
 			api(`/value-help/${encodeURIComponent(lookupId)}/options?search=${encodeURIComponent(search)}&page=${page}`, lookupSearchSchema,
@@ -56,7 +60,7 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 				});
 		}, 200);
 		return () => { clearTimeout(timer); controller.abort(); };
-	}, [open, lookupId, search, page, signature, contextVersion]);
+	}, [pickerOpen, lookupId, search, page, signature, contextVersion]);
 	const labels = resolved?.signature === identity ? resolved : undefined;
 	const summary = selection.error ? 'Invalid stored selection' : !selection.keys.length ? 'No selection'
 		: labels?.names ? selection.keys.map(key => labels.names?.get(key) ?? `Unavailable reference (${key})`).join(', ')
@@ -82,19 +86,15 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 	}
 	function toggle(keys: string[], checked: boolean) {
 		const next = updateLegacySelection(draft, keys, checked);
-		if (checked) {
-			if (next.length > 100) return setLimitError('Select at most 100 references.');
-			if (keys.some(key => !key || /[|,]/.test(key))) return setLimitError('A reference code contains a reserved separator and cannot be selected.');
-			if (maxLength > 0 && serializeLegacySelection(next).length > maxLength)
-				return setLimitError(`This field allows up to ${maxLength} characters of stored reference codes.`);
-		}
+		const error = checked ? checkLegacySelection(next, maxLength) : undefined;
+		if (error) return setLimitError(error);
 		setLimitError('');
 		setDraft(next);
 	}
-	return <Dialog open={open && !disabled} onOpenChange={changeOpen}>
+	return <><Dialog open={pickerOpen} onOpenChange={changeOpen}>
 		<DialogTrigger asChild>
-			<Button id={id} type="button" variant="outline" role="combobox" aria-label={label} aria-haspopup="dialog"
-				aria-expanded={open && !disabled} aria-controls={open && !disabled ? popupId : undefined}
+			<Button ref={triggerRef} id={id} type="button" variant="outline" role="combobox" aria-label={label} aria-haspopup="dialog"
+				aria-expanded={pickerOpen} aria-controls={pickerOpen ? popupId : undefined}
 				aria-required={required} aria-invalid={Boolean(fieldError)}
 				aria-describedby={`${id}-summary${fieldError ? ` ${id}-error` : ''}`}
 				disabled={disabled} title={summary}
@@ -110,8 +110,10 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 			{fieldError}{labels?.error && !validationError && !selection.error && <> <button type="button" className="underline"
 				onClick={() => lookupResolver.invalidate(scope, lookupId)}>Retry</button></>}
 		</p>}
-		<DialogContent id={popupId} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-4 sm:max-w-[640px]"
+		<DialogContent id={popupId} dismissOnOutside={sameLegacySelection(selection.keys, draft)}
+			className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 p-4 sm:max-w-[640px]"
 			onOpenAutoFocus={event => { event.preventDefault(); searchRef.current?.focus(); }}
+			onCloseAutoFocus={event => { if (creator) event.preventDefault(); }}
 			onKeyDown={event => {
 				if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
 			}}>
@@ -177,7 +179,10 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 				</div>
 			</div>
 			<div className="flex shrink-0 flex-wrap justify-between gap-2">
-				<Button type="button" variant="ghost" size="sm" disabled={!draft.length} onClick={() => { setDraft([]); setLimitError(''); }}>Clear selection</Button>
+				<div className="flex flex-wrap gap-1">
+					<Button type="button" variant="ghost" size="sm" disabled={!draft.length} onClick={() => { setDraft([]); setLimitError(''); }}>Clear selection</Button>
+					{current?.data?.definition.create && <LookupCreateButton binding={current.data.definition.create} onCreate={setCreator} />}
+				</div>
 				<div className="flex gap-2">
 					<Button type="button" size="sm" variant="outline" onClick={() => changeOpen(false)}>Cancel</Button>
 					<Button type="button" size="sm" disabled={draft.length === 0 && (required || Boolean(selection.error))}
@@ -189,5 +194,18 @@ export function ErpMultiLookup({ lookupId, id, label, value, disabled, required,
 				</div>
 			</div>
 		</DialogContent>
-	</Dialog>;
+	</Dialog>
+		{creator && <LookupCreateDrawer binding={creator} lookupId={lookupId} scope={scope} contextVersion={contextVersion}
+			onCreated={option => {
+				const next = updateLegacySelection(draft, [option.key], true);
+				const error = checkLegacySelection(next, maxLength);
+				if (error) setLimitError(`The record was created but not selected. ${error}`);
+				else { setDraft(next); setLimitError(''); }
+			}}
+			onClose={() => setCreator(null)}
+			onCloseAutoFocus={event => {
+				event.preventDefault();
+				requestAnimationFrame(() => { if (searchRef.current) searchRef.current.focus(); else triggerRef.current?.focus(); });
+			}} />}
+	</>;
 }

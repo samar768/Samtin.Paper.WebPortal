@@ -16,6 +16,7 @@ export function calculationSignature(draft: OrderDraft, metadata: OrderMetadata)
 	return JSON.stringify({ keys: items.map(item => item.key), request: {
 		metadataVersion: draft.metadataVersion, ...(draft.id ? { documentId: draft.id } : {}),
 		...(draft.header.V_Type ? { voucherType: draft.header.V_Type } : {}),
+		...(draft.headerExpenseChanges ? { headerExpenseChanges: draft.headerExpenseChanges } : {}),
 		lines: items.map(item => ({
 			...project(item.values, 'lines'),
 			...(draft.id && item.values.V_SNo && item.values.V_SNo !== '0' ? { V_SNo: item.values.V_SNo } : {}),

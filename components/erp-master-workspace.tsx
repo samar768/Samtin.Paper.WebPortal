@@ -14,6 +14,7 @@ import { useSession } from '@/components/poc-session';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useConfirmDialog } from '@/components/confirm-dialog';
 
 function PrintPreview({ data, onClose }: { data: MasterPrint; onClose: () => void }) {
 	const session = useSession();
@@ -34,7 +35,7 @@ function PrintPreview({ data, onClose }: { data: MasterPrint; onClose: () => voi
 		target.body.appendChild(content.current.cloneNode(true));
 		iframe.contentWindow.focus(); iframe.contentWindow.print();
 	}
-	return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent className="sm:max-w-3xl">
+	return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent dismissOnOutside className="sm:max-w-3xl">
 		<DialogHeader><DialogTitle>Print preview</DialogTitle><DialogDescription>Authorized, filtered master list. Use your browser to print or save as PDF.</DialogDescription></DialogHeader>
 		<div ref={content} className="max-h-[60vh] overflow-auto text-xs">
 			<h2 className="mb-1 text-base font-semibold">{data.definition.title}</h2>
@@ -59,13 +60,19 @@ export function ErpMasterWorkspace({ masterId }: { masterId: string }) {
 	const [result, setResult] = useState<{ signature: string; data?: MasterList; error?: string } | null>(null);
 	const [selected, setSelected] = useState<string | null>(null);
 	const [drawer, setDrawer] = useState<{ mode: 'new' | 'view' | 'edit'; id?: string } | null>(null);
+	const [expandedItem, setExpandedItem] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
 	const [preview, setPreview] = useState<MasterPrint | null>(null);
 	const [audit, setAudit] = useState<{ recordId?: string } | null>(null);
+	const { confirm, dialog } = useConfirmDialog();
 	const signature = JSON.stringify([masterId, session.contextVersion, search, page, attempt]);
 	const current = result?.signature === signature ? result : null;
 	const data = current?.data;
+	const itemMaster = masterId === 'item-master';
+	const fullItem = itemMaster && drawer !== null && (drawer.mode !== 'new' || expandedItem);
+	const columns = data?.definition.fields.filter(field => !itemMaster ||
+		['ManualCode', 'Name', 'ItemType', 'SKU', 'ActiveYN'].includes(field.key)) ?? [];
 	const record = data?.records.find(row => row.id === selected);
 	useEffect(() => {
 		const controller = new AbortController();
@@ -83,7 +90,10 @@ export function ErpMasterWorkspace({ masterId }: { masterId: string }) {
 		setAttempt(value => value + 1);
 	}
 	async function remove() {
-		if (!record || !window.confirm(`Delete master ${record.id}? Referenced masters cannot be deleted.`)) return;
+		if (!record || !await confirm({
+			tone: 'danger', title: 'Delete master record?', confirmLabel: 'Delete',
+			message: `Delete master ${record.id}? Referenced masters cannot be deleted.`,
+		})) return;
 		setBusy(true); setError('');
 		try {
 			await api(`/masters/${encodeURIComponent(masterId)}/records/${encodeURIComponent(record.id)}`, emptySchema,
@@ -101,25 +111,26 @@ export function ErpMasterWorkspace({ masterId }: { masterId: string }) {
 		} catch (failure: unknown) { setError(errorMessage(failure)); }
 		finally { setBusy(false); }
 	}
-	return <section className="space-y-4">
+	return <section className="space-y-4">{dialog}
+		<div hidden={fullItem} className="space-y-4">
 		<div className="flex flex-wrap items-center justify-between gap-3">
 			<div><h1 className="text-xl font-semibold text-slate-900">{data?.definition.title ?? 'Master workspace'}</h1>
-				<p className="mt-1 text-xs text-slate-500">Shared, configuration-driven master maintenance
+				<p className="mt-1 text-xs text-slate-500">{itemMaster ? 'Maintain item details' : 'Shared, configuration-driven master maintenance'}
 					{data && ` · ${data.definition.scope === 'site' ? `current site ${session.site}` : 'global within the business database'}`}</p></div>
 			<Button variant="outline" size="sm" disabled={busy} onClick={() => setAttempt(value => value + 1)}><RefreshCw className="size-3.5" />Refresh</Button>
 		</div>
-		<Input aria-label="Search masters" placeholder="Search description or code..." className="max-w-sm bg-white"
+		<Input aria-label="Search masters" placeholder={itemMaster ? 'Search by item name or code...' : masterId === 'vat-codes' ? 'Search description, VAT code or record code...' : 'Search description or code...'} className="max-w-sm bg-white"
 			value={search} onChange={event => { setSearch(event.target.value); setPage(0); setSelected(null); }} />
 		{(current?.error || error) && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{current?.error || error}</p>}
 		<div className="min-w-0 overflow-auto rounded-lg border bg-white" aria-busy={!current}>
 			<table className="w-full text-left text-xs"><thead className="bg-slate-50 text-slate-500"><tr>
 				<th className="w-28 border-b px-3 py-3 font-medium">Code</th>
-				{data?.definition.fields.map(field => <th key={field.key} className="border-b px-3 py-3 font-medium">{field.label}</th>)}
+				{columns.map(field => <th key={field.key} className="border-b px-3 py-3 font-medium">{field.label}</th>)}
 				<th className="w-24 border-b px-3 py-3 font-medium">View</th>
 			</tr></thead><tbody>{data?.records.map(row => <tr key={row.id} onClick={() => setSelected(row.id)}
 				className={`cursor-pointer border-b last:border-b-0 ${row.id === selected ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
 				<td className="px-3 py-2 font-mono">{row.id}</td>
-				{data.definition.fields.map(field => <td key={field.key} className="px-3 py-2">{row.values[field.key] ?? '—'}</td>)}
+				{columns.map(field => <td key={field.key} className="px-3 py-2">{row.values[field.key] ?? '—'}</td>)}
 				<td className="px-3 py-2"><Button variant="ghost" size="sm" aria-label={`View master ${row.id}`}
 					onClick={event => { event.stopPropagation(); setSelected(row.id); setDrawer({ mode: 'view', id: row.id }); }}><Eye className="size-3.5" /></Button></td>
 			</tr>)}</tbody></table>
@@ -132,7 +143,8 @@ export function ErpMasterWorkspace({ masterId }: { masterId: string }) {
 		</div></div>
 		<RecordActionBar busy={busy} status={record ? `Selected ${record.id}` : 'Select a master to view, edit or delete'}
 			details={record ? [{ label: 'Created by', value: record.recordInfo.createdBy }, { label: 'Modified by', value: record.recordInfo.modifiedBy }] : []}
-			primary={data?.definition.capabilities.add ? { id: 'new', label: 'Add new', icon: Plus, onSelect: () => { setError(''); setDrawer({ mode: 'new' }); } } : undefined}
+			primary={data?.definition.capabilities.add ? { id: 'new', label: itemMaster ? 'Add Item' : 'Add new', icon: Plus,
+				onSelect: () => { setError(''); setExpandedItem(false); setDrawer({ mode: 'new' }); } } : undefined}
 			actions={data ? [
 				{ id: 'view', label: 'View', icon: Eye, disabled: !record, onSelect: () => { if (record) setDrawer({ mode: 'view', id: record.id }); } },
 				...(data.definition.capabilities.edit ? [{ id: 'edit', label: 'Edit', icon: Pencil, disabled: !record, onSelect: () => { if (record) setDrawer({ mode: 'edit', id: record.id }); } }] : []),
@@ -144,8 +156,17 @@ export function ErpMasterWorkspace({ masterId }: { masterId: string }) {
 					if (window.dispatchEvent(new Event('poc:before-navigation', { cancelable: true }))) router.push('/dashboard');
 				} },
 			] : []} />
+		</div>
 		{drawer && <ErpMasterDrawer key={JSON.stringify([masterId, session.contextVersion, drawer])} masterId={masterId} recordId={drawer.id} mode={drawer.mode}
-			onClose={() => setDrawer(null)} onSaved={saved => { setSelected(saved.id); invalidate(); }} />}
+			fullItem={fullItem} onContinueItem={itemMaster ? () => setExpandedItem(true) : undefined}
+			onEditItem={fullItem && drawer.id ? () => setDrawer({ mode: 'edit', id: drawer.id }) : undefined}
+			onClose={() => setDrawer(null)} onSaved={saved => {
+				setSelected(saved.id);
+				invalidate();
+				if (itemMaster) setDrawer({
+					mode: drawer.mode === 'new' && data?.definition.capabilities.edit ? 'edit' : 'view', id: saved.id,
+				});
+			}} />}
 		{preview && <PrintPreview data={preview} onClose={() => setPreview(null)} />}
 		{audit && <ErpMasterAudit key={JSON.stringify([masterId, session.contextVersion, audit])} masterId={masterId}
 			recordId={audit.recordId} onClose={() => setAudit(null)} />}

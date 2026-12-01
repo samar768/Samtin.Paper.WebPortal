@@ -105,6 +105,18 @@ test('API errors retain structured field locations and the diagnostic reference'
 
 });
 
+test('API errors expose the problem code and extension members such as save confirmations', async t => {
+	const confirmations = [{ code: 'credit_limit', message: 'Party credit limit is exceeded. Do you want to continue?' }];
+	t.mock.method(globalThis, 'fetch', async () => Response.json(
+		{ title: 'confirmation_required', detail: confirmations[0].message, confirmations }, { status: 409 }));
+	await assert.rejects(api('/invoices/other/document?id=X', orderSchema), error => {
+		assert.ok(error instanceof ApiError);
+		assert.equal(error.code, 'confirmation_required');
+		assert.deepEqual(error.body.confirmations, confirmations);
+		return true;
+	});
+});
+
 test('value-help metadata does not change the persisted foreign-key payload', () => {
 	const field = fieldSchema.parse({ key: 'PartyCode', section: 'header', label: 'Buyer', type: 'varchar',
 		required: true, length: 10, precision: 0, scale: 0, lookup: 'parties', writable: true, valueHelp: 'parties' });

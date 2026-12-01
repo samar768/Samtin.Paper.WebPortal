@@ -149,7 +149,7 @@ export default function SalesOrderFooter({
 								Print PDF
 							</Button>
 							<Button
-								variant="default"
+								variant="secondary"
 								size="sm"
 								className="h-8 px-5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
 								type="button"

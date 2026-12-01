@@ -11,8 +11,42 @@ public sealed record MenuAccess(IReadOnlyList<MenuGrant> Grants, IReadOnlySet<st
 
 public static class NavigationRules
 {
+    internal static NavigationResponse WithTransactionBuilder(NavigationResponse navigation, SessionResponse session)
+    {
+        if (!TransactionBuilderService.CanAccess(session)) return navigation;
+        var modules = navigation.Modules.ToList();
+        var utility = modules.FindIndex(module => module.Key.Equals("Utility", StringComparison.OrdinalIgnoreCase));
+        var builder = new NavigationItemResponse("Portal:TransactionBuilder", "Transaction Builder", null,
+            int.MaxValue, "/dashboard/utility/transaction-builder", true);
+        if (utility < 0) modules.Add(new NavigationModuleResponse("Utility", "Utility", [builder]));
+        else modules[utility] = modules[utility] with { Items = [.. modules[utility].Items, builder] };
+        return navigation with { Modules = modules };
+    }
+
+    public static bool HasVisibleMenu(MenuAccess access, string module, string name)
+    {
+        var matches = access.Grants.Where(row => row.Module.Equals(module, StringComparison.OrdinalIgnoreCase)
+            && row.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var placement = matches.Select(row => row.ReportFor).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (placement.Length != 1) return false;
+        var nodes = access.Grants.Where(row => row.ReportFor.Equals(placement[0], StringComparison.OrdinalIgnoreCase))
+            .ToLookup(row => row.Name, StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (visited.Add(name))
+        {
+            var group = nodes[name].ToArray();
+            if (group.Length == 0 || group.Select(row => (row.Module, row.Parent)).Distinct().Count() != 1 ||
+                group.Any(row => !row.Active || access.Restricted.Contains($"{row.Module}:{row.Name}")) ||
+                SalesRules.ResolveGrant(group.Select(row => row.Permission)) is null)
+                return false;
+            name = group[0].Parent;
+            if (name.Length == 0) return true;
+        }
+        return false;
+    }
+
     public static NavigationResponse Build(IEnumerable<MenuGrant> source, IReadOnlySet<string> restricted,
-        IReadOnlyDictionary<string, string>? masterRoutes = null)
+        IReadOnlyDictionary<string, string>? masterRoutes = null, bool showUserAdministration = true)
     {
         var modules = new List<NavigationModuleResponse>();
         var warnings = new HashSet<string>();
@@ -51,10 +85,12 @@ public static class NavigationRules
                 var key = $"{row.Module}:{row.Name}";
                 var sales = row.Module.Equals("Sales", StringComparison.OrdinalIgnoreCase) &&
                     row.Name.Equals("MnuSaleOrder", StringComparison.OrdinalIgnoreCase);
+                var invoice = InvoiceService.MenuHref(row.Module, row.Name);
                 var master = masterRoutes?.GetValueOrDefault(key);
-                var implemented = sales || master is not null;
-                var href = sales ? "/dashboard/sale-order" : master is not null ? $"/dashboard/masters/{Uri.EscapeDataString(master)}" :
-                    $"/dashboard/modules/{Uri.EscapeDataString(placement.Key)}?menu={Uri.EscapeDataString(key)}";
+                var administration = showUserAdministration ? UserAdministrationRules.MenuHref(key) : null;
+                var implemented = sales || invoice is not null || master is not null || administration is not null;
+                var href = sales ? "/dashboard/sale-order" : invoice ?? administration ?? (master is not null ? $"/dashboard/masters/{Uri.EscapeDataString(master)}" :
+                    $"/dashboard/modules/{Uri.EscapeDataString(placement.Key)}?menu={Uri.EscapeDataString(key)}");
                 return new NavigationItemResponse(key, row.Label.Replace("&", "").Trim(),
                     string.IsNullOrEmpty(row.Parent) ? null : $"{nodes[row.Parent].Module}:{nodes[row.Parent].Name}",
                     row.Order, href, implemented);
@@ -72,7 +108,7 @@ public static class NavigationRules
     }
 }
 
-public sealed class NavigationService(Database database)
+public sealed class NavigationService(Database database, PocOptions options)
 {
     public async Task<NavigationResponse> GetAsync(SessionResponse session, CancellationToken ct)
     {
@@ -82,25 +118,35 @@ public sealed class NavigationService(Database database)
             """
             SELECT d.MasterId,d.MenuModule,d.MenuName FROM webpoc.MasterRegistration r
             JOIN webpoc.MasterDefinition d ON d.MasterId=r.Id AND d.Revision=r.ActiveRevision WHERE r.Enabled=1
-            """, ct);
+              AND (d.MasterId<>'item-master' OR @items=1)
+            """, ct, ("@items", options.EnableItemMaster));
         if (bindings.Select(row => $"{row["MenuModule"]}:{row["MenuName"]}").Distinct(StringComparer.OrdinalIgnoreCase).Count() != bindings.Count)
             throw new ApiFault(409, "master_configuration", "Conflicting master menu bindings require administrator review.");
-        return NavigationRules.Build(access.Grants, access.Restricted,
+        var administer = session.Username.Equals(options.UserAdministrationAdministrator, StringComparison.OrdinalIgnoreCase);
+        var navigation = NavigationRules.Build(administer ? access.Grants : access.Grants.Where(row =>
+                UserAdministrationRules.MenuHref($"{row.Module}:{row.Name}") is null), access.Restricted,
             bindings.ToDictionary(row => $"{row["MenuModule"]}:{row["MenuName"]}", row => row["MasterId"]!,
-                StringComparer.OrdinalIgnoreCase));
+                StringComparer.OrdinalIgnoreCase), administer);
+        return NavigationRules.WithTransactionBuilder(navigation, session);
     }
 
     public static async Task<MenuAccess> ReadAccessAsync(Database database, SessionResponse session, CancellationToken ct)
     {
         await using var connection = await database.OpenAsync(true, ct);
-        var rows = await Database.QueryAsync(connection, null,
+        return await ReadAccessAsync(connection, null, session.Username, session.Company, ct);
+    }
+
+    internal static async Task<MenuAccess> ReadAccessAsync(Microsoft.Data.SqlClient.SqlConnection connection,
+        Microsoft.Data.SqlClient.SqlTransaction? transaction, string username, string company, CancellationToken ct)
+    {
+        var rows = await Database.QueryAsync(connection, transaction,
             """
             SELECT MnuModule,MnuName,MnuText,ISNULL(Parent,'') AS Parent,ReportFor,
               ISNULL(SNo,0) AS SNo,ISNULL(Permission,'') AS Permission,ISNULL(Active,'Y') AS Active
             FROM dbo.User_Permission WHERE UserName=@user AND Comp_Code IN (@company,'')
             ORDER BY SNo
-            """, ct, ("@user", session.Username), ("@company", session.Company));
-        var restricted = await Database.QueryAsync(connection, null,
+            """, ct, ("@user", username), ("@company", company));
+        var restricted = await Database.QueryAsync(connection, transaction,
             "SELECT MnuModule,MnuName FROM dbo.Form_Restrict_System", ct);
         return new(rows.Select(row => new MenuGrant(
             row["MnuModule"]!.Trim(), row["MnuName"]!.Trim(), row["MnuText"] ?? row["MnuName"]!,

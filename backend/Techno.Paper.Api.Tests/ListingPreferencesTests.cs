@@ -1,5 +1,7 @@
 using Techno.Paper.Api.Domain;
+using Techno.Paper.Api.Infrastructure;
 using Techno.Paper.Api.Middleware;
+using Techno.Paper.Api.Services;
 
 namespace Techno.Paper.Api.Tests;
 
@@ -64,4 +66,39 @@ public sealed class ListingPreferencesTests
         Assert.Throws<ApiFault>(() => ListingPolicy.OrderBy("date", "desc; DROP TABLE x"));
         Assert.Throws<ApiFault>(() => ListingPolicy.ValidatePageSize(26));
     }
+
+    [Fact]
+    public async Task Export_requires_view_and_print_and_rejects_invalid_status_before_sql()
+    {
+        var orders = new OrderService(null!, null!, new PocOptions(), null!, null!);
+        var ct = TestContext.Current.CancellationToken;
+        var session = ListingSession();
+        Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.ExportAsync(session with { Capabilities = session.Capabilities with { Print = false } }, "", "date", "desc", null, ct))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.ExportAsync(session with { Capabilities = session.Capabilities with { View = false } }, "", "date", "desc", null, ct))).Status);
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.ListAsync(session, "", 0, ct, state: "unknown"))).Status);
+    }
+
+    [Fact]
+    public async Task Close_requires_writable_approval_context_and_a_reason_and_command_before_sql()
+    {
+        var orders = new OrderService(null!, null!, new PocOptions { DevelopmentWritesApproved = true }, null!, null!);
+        var ct = TestContext.Current.CancellationToken;
+        var session = ListingSession();
+        var request = new CloseOrderRequest("v1", "reason", Guid.NewGuid());
+        Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.CloseAsync(session with { ReadOnly = true }, "sample", request, ct))).Status);
+        Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.CloseReasonsAsync(session with { Capabilities = session.Capabilities with { Approve = false } }, "sample", ct))).Status);
+        Assert.Equal(422, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.CloseAsync(session, "sample", request with { ReasonCode = "" }, ct))).Status);
+        Assert.Equal(422, (await Assert.ThrowsAsync<ApiFault>(() =>
+            orders.CloseAsync(session, "sample", request with { CommandId = Guid.Empty }, ct))).Status);
+    }
+
+    private static SessionResponse ListingSession() =>
+        new("APPROVER", "TEST", "Test", "01", "2026", "26", "2026-01-01", "2026-12-31",
+            new(true, false, false, false, true, false, false, true));
 }

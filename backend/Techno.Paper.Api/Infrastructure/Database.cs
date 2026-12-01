@@ -13,6 +13,10 @@ public sealed class PocOptions
     public string PublicOrigin { get; set; } = "http://localhost:3000";
     public string MetadataAdministrator { get; set; } = "";
     public bool DevelopmentWritesApproved { get; set; }
+    public bool EnableItemMaster { get; set; }
+    public string UserAdministrationAdministrator { get; set; } = "";
+    public bool EnableUserPermissionWrites { get; set; }
+    public bool EnableLegacyUserPasswordWrites { get; set; }
     public bool CrystalSalesOrderSample { get; set; }
     public bool AllowHostedDevelopmentDatabase { get; set; }
 }

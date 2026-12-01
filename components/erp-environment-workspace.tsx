@@ -15,6 +15,7 @@ import { RecordActionBar } from '@/components/record-action-bar';
 import { useSession } from '@/components/poc-session';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useConfirmDialog } from '@/components/confirm-dialog';
 
 // Desktop control widths from the Windows Environment form; the grid can stack on narrow screens.
 const environmentLookupWidths: Readonly<Record<string, number | undefined>> = {
@@ -44,6 +45,7 @@ export function ErpEnvironmentWorkspace() {
 	const [error, setError] = useState('');
 	const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
 	const [audit, setAudit] = useState(false);
+	const { confirm, dialog } = useConfirmDialog();
 	const dirty = form !== null && JSON.stringify(values) !== JSON.stringify(form.record?.values ?? form.definition.defaults);
 	useEffect(() => {
 		const controller = new AbortController();
@@ -70,8 +72,11 @@ export function ErpEnvironmentWorkspace() {
 		window.addEventListener('beforeunload', unload); window.addEventListener('poc:before-navigation', navigation);
 		return () => { window.removeEventListener('beforeunload', unload); window.removeEventListener('poc:before-navigation', navigation); };
 	}, [dirty, uncertain]);
-	function discard() {
-		if (busy || uncertain || dirty && !window.confirm('Discard unsaved environment settings?')) return false;
+	async function discard() {
+		if (busy || uncertain || dirty && !await confirm({
+			tone: 'danger', title: 'Discard unsaved changes?', confirmLabel: 'Discard',
+			message: 'Discard unsaved environment settings?',
+		})) return false;
 		if (form) setValues(form.record?.values ?? form.definition.defaults);
 		setEditing(false); setError(''); setFieldErrors({}); command.current = null;
 		return true;
@@ -111,8 +116,8 @@ export function ErpEnvironmentWorkspace() {
 		<div className="flex flex-wrap items-center justify-between gap-3">
 			<div><h1 className="text-xl font-semibold">Environment Setting</h1>
 				<p className="mt-1 text-xs text-slate-500">Windows Master configuration · current site {session.site} · revision {form?.definition.revision ?? '…'}</p></div>
-			<Button variant="outline" size="sm" disabled={busy || uncertain} onClick={() => {
-				if (discard()) { setForm(null); setAttempt(value => value + 1); }
+			<Button variant="outline" size="sm" disabled={busy || uncertain} onClick={async () => {
+				if (await discard()) { setForm(null); setAttempt(value => value + 1); }
 			}}><RefreshCw className="size-3.5" />Refresh</Button>
 		</div>
 		<p className="rounded-lg border bg-slate-50 p-3 text-xs text-slate-600">
@@ -139,7 +144,9 @@ export function ErpEnvironmentWorkspace() {
 			</div>
 			<form ref={formRef} noValidate role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}
 				className="space-y-4" onSubmit={event => {
-					event.preventDefault(); if (window.confirm('Save environment settings for the current site?')) void save();
+					event.preventDefault();
+					void confirm({ title: 'Save settings?', confirmLabel: 'Save', message: 'Save environment settings for the current site?' })
+						.then(confirmed => { if (confirmed) void save(); });
 				}}>
 				{groups.map(group => {
 					const settings = layout.filter(field => field.group === group);
@@ -194,13 +201,14 @@ export function ErpEnvironmentWorkspace() {
 						id: 'edit', label: form.record ? 'Edit settings' : 'Configure site', icon: Pencil, onSelect: () => setEditing(true),
 					} : undefined}
 				actions={[
-					{ id: 'cancel', label: 'Cancel changes', icon: X, disabled: !editing || uncertain, onSelect: () => { discard(); } },
+					{ id: 'cancel', label: 'Cancel changes', icon: X, disabled: !editing || uncertain, onSelect: () => { void discard(); } },
 					...(form.definition.capabilities.audit ? [{ id: 'audit', label: 'Audit trail', icon: History, onSelect: () => setAudit(true) }] : []),
 					{ id: 'exit', label: 'Exit to dashboard', icon: LogOut, onSelect: () => {
 						if (window.dispatchEvent(new Event('poc:before-navigation', { cancelable: true }))) router.push('/dashboard');
 					} },
 				]} />
 		</>}
+		{dialog}
 		{audit && <ErpMasterAudit masterId="environment" apiPath="/environment-settings/audit" onClose={() => setAudit(false)} />}
 	</section>;
 }

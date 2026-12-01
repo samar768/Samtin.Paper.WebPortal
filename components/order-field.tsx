@@ -4,7 +4,9 @@ import { useEffect, useId, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ErpLookup } from '@/components/erp-lookup';
+import { ErpNumericInput, ErpTextInput } from '@/components/erp-input';
 import { api, errorMessage, rowsSchema, type DataRow, type Field } from '@/lib/poc-api';
+import type { NumericInputFormat } from '@/lib/numeric-input';
 
 const selectClass = 'h-8 w-full rounded border border-slate-200 bg-white px-2 text-xs text-slate-700 disabled:bg-slate-50 disabled:opacity-75 focus:outline-blue-500';
 const labels: Record<string, string> = {
@@ -18,9 +20,9 @@ const labels: Record<string, string> = {
 
 export function fieldLabel(field: Field) { return field.section === 'master' ? field.label : labels[field.key] ?? field.label; }
 
-export function ErpField({ field, value, disabled, onChange, rowNumber, validationError, validationPath }: {
+export function ErpField({ field, value, disabled, onChange, rowNumber, validationError, validationPath, numericFormat }: {
 	field: Field; value: string | null; disabled: boolean; onChange: (value: string | null) => void; rowNumber?: number;
-	validationError?: string; validationPath?: string;
+	validationError?: string; validationPath?: string; numericFormat?: NumericInputFormat;
 }) {
 	const id = useId();
 	const [options, setOptions] = useState<DataRow[]>([]);
@@ -44,8 +46,20 @@ export function ErpField({ field, value, disabled, onChange, rowNumber, validati
 	const isText = ['varchar', 'char', 'nvarchar', 'nchar'].includes(field.type);
 	const dateOnly = field.type === 'date' || ['V_Date', 'DelDate', 'PartyOrdDt'].includes(field.key);
 	const integer = ['int', 'smallint', 'bigint', 'tinyint'].includes(field.type);
-	const numeric = integer || ['decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(field.type);
+	const decimal = ['decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(field.type);
 	const masterName = options.find((row) => row.code === value)?.label;
+	const inputProps = {
+		id, 'aria-label': accessibleLabel, title: masterName ?? label, 'aria-invalid': Boolean(validationError),
+		'aria-describedby': validationError ? `${id}-validation` : undefined, 'data-validation-path': validationPath,
+		value: value ?? '', disabled: disabled || !field.writable, required: field.required,
+		onFocus: () => setFocused(true), onBlur: () => setFocused(false),
+		className: 'h-8 rounded border-slate-200 bg-white px-2 text-xs md:text-xs shadow-none disabled:bg-slate-50',
+		list: field.lookup ? `${id}-choices` : undefined,
+	};
+	function change(next: string) {
+		setSearch(next);
+		onChange(!next ? null : isDate && !dateOnly && next.length === 16 ? `${next}:00` : next);
+	}
 	return (
 		<div className={rowNumber === undefined ? 'space-y-1 min-w-0' : 'min-w-0'}>
 			{rowNumber === undefined && <Label htmlFor={id} className="text-slate-500 text-[11px]">{label}{field.required && ' *'}</Label>}
@@ -65,21 +79,11 @@ export function ErpField({ field, value, disabled, onChange, rowNumber, validati
 						: <>{value && !options.some((row) => row.code === value) && <option value={value}>{value}</option>}
 							{options.map((row) => <option key={row.code} value={row.code ?? ''}>{row.label}</option>)}</>}
 				</select>
-				: <Input id={id} aria-label={accessibleLabel} title={masterName ?? label}
-					aria-invalid={Boolean(validationError)} aria-describedby={validationError ? `${id}-validation` : undefined}
-					data-validation-path={validationPath}
-					value={isDate && dateOnly ? (value ?? '').slice(0, 10) : value ?? ''}
-					disabled={disabled || !field.writable} required={field.required} maxLength={field.length > 0 && isText ? field.length : undefined}
-					inputMode={numeric ? integer ? 'numeric' : 'decimal' : undefined}
-					onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-					className={`h-8 rounded border-slate-200 bg-white px-2 text-xs md:text-xs shadow-none disabled:bg-slate-50 ${numeric ? 'text-right tabular-nums' : ''}`}
-					type={isDate ? dateOnly ? 'date' : 'datetime-local' : 'text'}
-					step={isDate ? 'any' : undefined} list={field.lookup ? `${id}-choices` : undefined}
-					onChange={(event) => {
-						const next = event.target.value;
-						setSearch(next);
-						onChange(!next ? null : isDate && !dateOnly && next.length === 16 ? `${next}:00` : next);
-					}} />}
+				: isDate ? <Input {...inputProps} value={dateOnly ? inputProps.value.slice(0, 10) : inputProps.value}
+					type={dateOnly ? 'date' : 'datetime-local'} step="any" onChange={event => change(event.currentTarget.value)} />
+					: integer || decimal || numericFormat
+						? <ErpNumericInput {...inputProps} decimal={decimal} signed={field.type !== 'tinyint'} {...numericFormat} onValueChange={change} />
+						: <ErpTextInput {...inputProps} maxLength={isText && field.length > 0 ? field.length : undefined} onValueChange={change} />}
 			{field.lookup && !field.valueHelp && !fixedLookup && <datalist id={`${id}-choices`}>
 				{options.map((row) => <option key={row.code} value={row.code ?? ''}>{row.label}</option>)}
 			</datalist>}

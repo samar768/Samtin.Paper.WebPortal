@@ -41,10 +41,15 @@ export const fieldSchema = z.object({
 	required: z.boolean(), length: z.number(), precision: z.number(), scale: z.number(),
 	lookup: z.string().nullable(), writable: z.boolean(),
 	valueHelp: z.string().nullable().optional(),
+	placementRequired: z.boolean().optional(),
 });
 export type Field = z.infer<typeof fieldSchema>;
 export const metadataSchema = z.object({ version: z.string(), fields: z.array(fieldSchema) });
 export type OrderMetadata = z.infer<typeof metadataSchema>;
+const expenseAllocationSchema = z.object({
+	expenseCode: z.string(), accountCode: z.string(), accountName: z.string().nullable(), amount: z.string().nullable(),
+});
+export type ExpenseAllocation = z.infer<typeof expenseAllocationSchema>;
 export const orderSchema = z.object({
 	id: z.string().nullable(), version: z.string().nullable(), metadataVersion: z.string(),
 	header: rowSchema, lines: z.array(rowSchema), headerExpenses: z.array(rowSchema),
@@ -52,6 +57,7 @@ export const orderSchema = z.object({
 	locked: z.boolean(), lockReason: z.string().nullable(),
 	numbers: z.object({ reference: z.string(), voucherNumber: z.string() }).nullable().optional(),
 	canPrintPdf: z.boolean().optional(),
+	headerExpenseAllocations: z.array(expenseAllocationSchema).nullish(),
 	recordInfo: z.object({
 		createdBy: z.string().nullable(), modifiedBy: z.string().nullable(), approvedBy: z.string().nullable(),
 		changeBlockedReason: z.string().nullable(),
@@ -76,11 +82,15 @@ export class ApiError extends Error {
 	readonly status: number;
 	readonly traceId?: string;
 	readonly errors: Record<string, string[]>;
-	constructor(status: number, message: string, traceId?: string, errors: Record<string, string[]> = {}) {
+	readonly code?: string;
+	readonly body?: unknown;
+	constructor(status: number, message: string, traceId?: string, errors: Record<string, string[]> = {}, code?: string, body?: unknown) {
 		super(message);
 		this.status = status;
 		this.traceId = traceId;
 		this.errors = errors;
+		this.code = code;
+		this.body = body;
 	}
 }
 
@@ -96,9 +106,10 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
 	}
 	const response = await fetch(`/api/poc${path}`, { ...init, headers, cache: 'no-store' });
 	if (!response.ok) {
+		const body: unknown = await response.json().catch(() => null);
 		const problem = z.object({ detail: z.string().optional(), title: z.string().optional(), traceId: z.string().optional(),
 			errors: z.record(z.string(), z.array(z.string())).optional() })
-			.safeParse(await response.json().catch(() => null));
+			.safeParse(body);
 		if (response.status === 401 && typeof window !== 'undefined' && path !== '/session') {
 			window.dispatchEvent(new Event('poc:session-expired'));
 		}
@@ -111,13 +122,14 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
 		}
 		throw new ApiError(response.status,
 			problem.success && problem.data.detail ? problem.data.detail : `Request failed (${response.status}).`,
-			problem.success ? problem.data.traceId : undefined, problem.success ? problem.data.errors : undefined);
+			problem.success ? problem.data.traceId : undefined, problem.success ? problem.data.errors : undefined,
+			problem.success ? problem.data.title : undefined, body);
 	}
 	return response;
 }
 
-export async function fetchOrderPdf(id: string, signal?: AbortSignal): Promise<Blob> {
-	const response = await request(`/orders/${encodeURIComponent(id)}/print.pdf`, { signal });
+export async function fetchOrderPdf(id: string, signal?: AbortSignal, headers?: HeadersInit): Promise<Blob> {
+	const response = await request(`/orders/${encodeURIComponent(id)}/print.pdf`, { signal, headers });
 	if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/pdf') {
 		throw new Error('The server did not return a PDF.');
 	}
@@ -128,7 +140,8 @@ export async function api<T>(path: string, schema: z.ZodType<T>, init: RequestIn
 	const response = await request(path, init);
 	const parsed = schema.safeParse(response.status === 204 ? undefined : await response.json());
 	if (!parsed.success) {
-		console.error('Unexpected POC API contract', { path });
+		console.error('Unexpected POC API contract', { path,
+			...(process.env.NODE_ENV === 'development' ? { fields: parsed.error.issues.slice(0, 5).map(issue => issue.path.join('.')) } : {}) });
 		throw new Error('The server returned an unexpected response. Contact the administrator.');
 	}
 	return parsed.data;
@@ -139,7 +152,10 @@ export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : 'The operation failed. Please retry.';
 }
 
-export function savePayload(order: Order, metadata: OrderMetadata, idempotencyKey: string, automaticReference = false) {
+export type HeaderExpenseChanges = { templateVersion?: string; excludedCostingHeads?: string[] };
+
+export function savePayload(order: Order, metadata: OrderMetadata, idempotencyKey: string, automaticReference = false,
+	headerExpenseChanges?: HeaderExpenseChanges) {
 	const project = (row: DataRow, section: string): DataRow => Object.fromEntries(
 		metadata.fields.filter((field) => field.section === section && field.writable)
 			.filter((field) => field.key in row).map((field) => [field.key, row[field.key]]),
@@ -152,6 +168,7 @@ export function savePayload(order: Order, metadata: OrderMetadata, idempotencyKe
 	return {
 		metadataVersion: order.metadataVersion, version: order.version, idempotencyKey, automaticReference,
 		...(order.header.V_Type && order.header.V_Type !== 'SORD' ? { voucherType: order.header.V_Type } : {}),
+		...(headerExpenseChanges ? { headerExpenseChanges } : {}),
 		header: project(order.header, 'header'),
 		lines: order.lines.map((line) => ({
 			...project(line, 'lines'),

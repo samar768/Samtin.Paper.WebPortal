@@ -97,7 +97,8 @@ export default function SalesOrderEditor({
 						data-dirty={hasChanges}
 						onClick={handleSave}
 						disabled={!hasChanges || readOnly}
-						className={`flex items-center gap-2 bg-purple-600 text-white hover:bg-purple-700 disabled:cursor-not-allowed disabled:opacity-60 ${
+						variant={hasChanges ? 'secondary' : 'default'}
+						className={`flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-60 ${
 							hasChanges
 								? 'bg-amber-500 text-gray-900 hover:bg-amber-500/90 shadow-lg shadow-amber-400/40'
 								: ''

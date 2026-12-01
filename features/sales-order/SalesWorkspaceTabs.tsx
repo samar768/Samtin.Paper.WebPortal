@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { WorkspaceTabStrip } from '@/components/workspace-tab-strip';
+import { useConfirmDialog } from '@/components/confirm-dialog';
 import { salesOrderView, salesOrdersPath } from '@/lib/sales-workspace-route';
 import OrderWorkspace, { type OrderWorkspaceStatus } from './OrderWorkspace';
 import SalesOrdersListing from './SalesOrdersList';
@@ -16,6 +17,7 @@ export default function SalesWorkspaceTabs({ view, headerTarget }: {
 	view: ReturnType<typeof salesOrderView>; headerTarget: HTMLDivElement | null;
 }) {
 	const router = useRouter();
+	const { confirm, dialog } = useConfirmDialog();
 	const [entries, setEntries] = useState<Entry[]>([]);
 	const [visited, setVisited] = useState(false);
 	const [closing, setClosing] = useState<string>();
@@ -67,13 +69,17 @@ export default function SalesWorkspaceTabs({ view, headerTarget }: {
 		}
 	}
 
-	function close(entry: Entry) {
-		if (entry.status?.busy || (entry.status?.dirty && !window.confirm('Discard unsaved changes in this Sales Order tab?'))) return;
+	async function close(entry: Entry) {
+		if (entry.status?.busy || (entry.status?.dirty && !await confirm({
+			tone: 'danger', title: 'Discard changes?', confirmLabel: 'Discard',
+			message: 'Discard unsaved changes in this Sales Order tab?',
+		}))) return;
 		replaceEditor(entry);
 	}
 
 	if (!visited) return null;
 	return <section hidden={!visible} inert={!visible}>
+		{dialog}
 		{visible && headerTarget && createPortal(<WorkspaceTabStrip label="Sales workspace tabs"
 			pinned={{ key: 'list', label: 'Sales Orders', href: salesOrdersPath, active: view.kind === 'list' }}
 			tabs={entries.map(entry => ({
@@ -82,7 +88,8 @@ export default function SalesWorkspaceTabs({ view, headerTarget }: {
 					: `Add Sales Order${entry.number > 1 ? ` ${entry.number}` : ''}`,
 				dirty: entry.status?.dirty, busy: entry.status?.busy, close: () => close(entry),
 			}))} />, headerTarget)}
-		<div hidden={view.kind !== 'list'} inert={view.kind !== 'list'}><SalesOrdersListing active={view.kind === 'list'} /></div>
+		<div hidden={view.kind !== 'list'} inert={view.kind !== 'list'}><SalesOrdersListing active={view.kind === 'list'}
+			openIds={new Set(entries.flatMap(entry => entry.id ? [entry.id] : []))} /></div>
 		{view.kind === 'invalid' && <p role="alert">Invalid Sales Order URL. <Link href={salesOrdersPath}>Return to Sales Orders</Link>.</p>}
 		{entries.map(entry => <div key={entry.key} hidden={entry.key !== activeKey} inert={entry.key !== activeKey}>
 			<OrderWorkspace id={entry.id} copyFrom={entry.copyFrom} active={entry.key === activeKey}

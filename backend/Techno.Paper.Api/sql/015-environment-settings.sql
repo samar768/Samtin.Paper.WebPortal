@@ -22,9 +22,12 @@ IF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('dbo.Enviro') 
     THROW 50000,'Environment concurrency column is incompatible.',1;
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Enviro') AND name='UX_webpoc_Enviro_Site')
     CREATE UNIQUE INDEX UX_webpoc_Enviro_Site ON dbo.Enviro(Site_Code) WHERE Site_Code IS NOT NULL;
-IF EXISTS(SELECT 1 FROM sys.check_constraints WHERE name='CK_MasterDefinition_Handler')
-    ALTER TABLE webpoc.MasterDefinition DROP CONSTRAINT CK_MasterDefinition_Handler;
-ALTER TABLE webpoc.MasterDefinition ADD CONSTRAINT CK_MasterDefinition_Handler CHECK(Handler IN('single-field','environment'));
+IF ISNULL(OBJECT_DEFINITION(OBJECT_ID('webpoc.CK_MasterDefinition_Handler')),'') NOT LIKE '%''environment''%'
+BEGIN
+    IF OBJECT_ID('webpoc.CK_MasterDefinition_Handler','C') IS NOT NULL
+        ALTER TABLE webpoc.MasterDefinition DROP CONSTRAINT CK_MasterDefinition_Handler;
+    ALTER TABLE webpoc.MasterDefinition ADD CONSTRAINT CK_MasterDefinition_Handler CHECK(Handler IN('single-field','environment'));
+END;
 
 IF OBJECT_ID('webpoc.EnvironmentFieldLayout','U') IS NULL
 CREATE TABLE webpoc.EnvironmentFieldLayout(

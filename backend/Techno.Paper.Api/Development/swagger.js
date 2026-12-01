@@ -30,30 +30,31 @@
 
     fetch(spec, { cache: 'no-store' }).then(async response => {
         if (!response.ok) throw new Error(`OpenAPI returned HTTP ${response.status}`);
-        const document = await response.json();
+        const definition = await response.json();
         window.SwaggerUIBundle({
-        spec: { ...document, servers: [{ url: origin }] },
-        dom_id: '#swagger-ui',
-        validatorUrl: null,
-        persistAuthorization: false,
-        async requestInterceptor(request) {
-            const url = new URL(request.url, origin);
-            if (url.origin !== origin) throw new Error('Only same-origin API requests are supported.');
-            if (!url.pathname.startsWith('/api/')) throw new Error('Expected a PaperSoft API route.');
+            spec: { ...definition, servers: [{ url: origin }] },
+            dom_id: '#swagger-ui',
+            validatorUrl: null,
+            persistAuthorization: false,
+            async requestInterceptor(request) {
+                const url = new URL(request.url, origin);
+                if (url.origin !== origin) throw new Error('Only same-origin API requests are supported.');
+                if (!url.pathname.startsWith('/api/')) throw new Error('Expected a PaperSoft API route.');
 
-            url.pathname = apiBase + url.pathname.slice('/api'.length);
-            request.url = url.href;
-            request.headers ??= {};
-            const context = contextInput.value.trim();
-            if (context) request.headers['X-ERP-Context'] = context;
-            if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase())) {
-                if (apiBase === '/api') throw new Error('Open Swagger through the Next.js portal to use write methods.');
-                const { token } = await readJson('/csrf');
-                if (!token) throw new Error('The API did not return a CSRF token.');
-                request.headers['X-CSRF-TOKEN'] = token;
-            }
-            return request;
-        },
+                url.pathname = apiBase + url.pathname.slice('/api'.length);
+                request.url = url.href;
+                request.credentials = 'same-origin';
+                request.headers ??= {};
+                const context = contextInput.value.trim();
+                if (context) request.headers['X-ERP-Context'] = context;
+                if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase())) {
+                    if (apiBase === '/api') throw new Error('Open Swagger through the Next.js portal to use write methods.');
+                    const { token } = await readJson('/csrf');
+                    if (!token) throw new Error('The API did not return a CSRF token.');
+                    request.headers['X-CSRF-TOKEN'] = token;
+                }
+                return request;
+            },
         });
     }).catch(error => {
         document.getElementById('swagger-ui').textContent = `Unable to load Swagger: ${error.message}`;

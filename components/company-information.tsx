@@ -18,7 +18,7 @@ export function CompanyInformation() {
 			<span className="hidden lg:block text-xs"><span className="block max-w-56 truncate font-medium">{session.companyName}</span>
 				<span className="block text-slate-400">FY {session.financialYear} · {session.site}{session.readOnly ? ' · Read-only' : ''}</span></span>
 		</button>
-		<Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
+		<Dialog open={open} onOpenChange={setOpen}><DialogContent dismissOnOutside className="max-h-[85dvh] overflow-y-auto sm:max-w-xl">
 			<DialogHeader><DialogTitle>Company information</DialogTitle><DialogDescription className="text-xs">Current server-validated workspace. All modules use this company, year and site.</DialogDescription></DialogHeader>
 			<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-3 text-xs [&_dd]:min-w-0 [&_dd]:break-words [&_dt]:text-slate-500">
 				<dt>Company</dt><dd>{info.registeredName} ({session.company})</dd>

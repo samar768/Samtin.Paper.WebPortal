@@ -7,7 +7,7 @@ namespace Techno.Paper.Api.Services;
 internal static class MasterAccess
 {
     public static async Task<MasterCapabilitiesResponse> ReadAsync(Database database, PocOptions options,
-        SessionResponse session, string module, string menu, CancellationToken ct)
+        SessionResponse session, string module, string menu, CancellationToken ct, bool featureWritesApproved = false)
     {
         var access = await NavigationService.ReadAccessAsync(database, session, ct);
         try
@@ -18,7 +18,7 @@ internal static class MasterAccess
                 .Select(row => row.Active ? row.Permission : "!inactive"));
             var view = grant is not null && NavigationRules.Build(access.Grants, access.Restricted).Modules
                 .SelectMany(item => item.Items).Any(item => item.Key.Equals($"{module}:{menu}", StringComparison.OrdinalIgnoreCase));
-            var write = view && !session.ReadOnly && options.DevelopmentWritesApproved &&
+            var write = view && !session.ReadOnly && (options.DevelopmentWritesApproved || featureWritesApproved) &&
                 session.Company == options.Company && session.Site == options.Site;
             return new(view, write && grant!.Contains('A'), write && grant!.Contains('E'),
                 write && grant!.Contains('D'), view && grant!.Contains('P'),

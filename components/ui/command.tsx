@@ -49,6 +49,7 @@ function CommandDialog({
         <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       <DialogContent
+        dismissOnOutside
         className={cn("overflow-hidden p-0", className)}
         showCloseButton={showCloseButton}
       >

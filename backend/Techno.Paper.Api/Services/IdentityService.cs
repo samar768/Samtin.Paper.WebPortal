@@ -26,15 +26,17 @@ public sealed class IdentityService(Database database, PocOptions options, IComp
             string.IsNullOrWhiteSpace(request.Password) || request.Password.Length > 256)
             throw new ApiFault(401, "invalid_credentials", "Invalid username or password.");
         await using var connection = await database.OpenAsync(true, ct);
-        var rows = await Database.QueryAsync(connection, null,
+        await using var tx = (Microsoft.Data.SqlClient.SqlTransaction)await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        var rows = await Database.QueryAsync(connection, tx,
             "SELECT User_Name,PassWD FROM dbo.UserMast WHERE User_Name=@user", ct, ("@user", request.Username.Trim()));
         if (rows.Count != 1 || !LegacyCredentials.Verify(rows[0]["User_Name"]!, request.Password, rows[0]["PassWD"] ?? ""))
             throw new ApiFault(401, "invalid_credentials", "Invalid username or password.");
         var username = rows[0]["User_Name"]!;
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await Database.ExecuteAsync(connection, null,
+        await Database.ExecuteAsync(connection, tx,
             "INSERT webpoc.Session(Id,Username,ExpiresAt) VALUES(@id,@user,DATEADD(hour,8,SYSUTCDATETIME()))",
             ct, ("@id", token), ("@user", username));
+        await tx.CommitAsync(ct);
         return token;
     }
 
@@ -116,21 +118,16 @@ public sealed class IdentityService(Database database, PocOptions options, IComp
     {
         var selected = await companies.ResolveAsync(username, companyCode, siteCode, ct);
         await using var control = await database.OpenAsync(true, ct);
-        var grants = await Database.QueryAsync(control, null,
-            """
-            SELECT Permission,ISNULL(Active,'Y') AS Active FROM dbo.User_Permission
-            WHERE UserName=@user AND MnuModule='Sales' AND MnuName='MnuSaleOrder' AND Comp_Code IN (@company,'')
-            """, ct, ("@user", username), ("@company", selected.Company.Company));
-        var grant = SalesRules.ResolveGrant(grants.Select(r => r["Active"] == "Y" ? r["Permission"] ?? "" : "!inactive"));
-        var view = grant is not null and not "!inactive";
+        var access = await NavigationService.ReadAccessAsync(control, null, username, selected.Company.Company, ct);
+        var grants = access.Grants.Where(row => row.Module.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+            && row.Name.Equals("MnuSaleOrder", StringComparison.OrdinalIgnoreCase));
+        var grant = SalesRules.ResolveGrant(grants.Select(row => row.Active ? row.Permission : "!inactive"));
+        var view = grant is not null and not "!inactive" && NavigationRules.HasVisibleMenu(access, "Sales", "MnuSaleOrder");
         var groups = await Database.QueryAsync(control, null,
             """
             SELECT GroupText FROM dbo.User_Control_Permission
             WHERE UserName=@user AND MnuModule='Sales' AND MnuName='MnuSaleOrder' AND Comp_Code IN (@company,'')
             """, ct, ("@user", username), ("@company", selected.Company.Company));
-        var restricted = await Database.QueryAsync(control, null,
-            "SELECT MnuName FROM dbo.Form_Restrict_System WHERE MnuModule='Sales' AND MnuName='MnuSaleOrder'", ct);
-        if (restricted.Count > 0) view = false;
         return new SessionResponse(username, selected.Company.Company, selected.Company.CompanyName,
             selected.Site.Code, selected.Company.FinancialYear, selected.Prefix, selected.Company.StartDate,
             selected.Company.EndDate, new CapabilitiesResponse(view,

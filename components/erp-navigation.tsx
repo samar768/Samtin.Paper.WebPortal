@@ -50,7 +50,10 @@ export function NavigationProvider({ children }: { children: React.ReactNode }) 
 		{error && <Button className="mt-3" onClick={() => setAttempt((value) => value + 1)}>Retry navigation</Button>}
 	</main>;
 	const current = params.module ? modules.find((module) => module.key === params.module || encodeURIComponent(module.key) === params.module)
-		: modules.find((module) => module.items.some((item) => item.implemented && pathname.startsWith(item.href)))
+		: modules.find((module) => module.items.some((item) => {
+			const path = item.href.split('?', 1)[0];
+			return item.implemented && (pathname === path || pathname.startsWith(`${path}/`));
+		}))
 			?? modules.find((module) => module.key.toLowerCase() === 'sales') ?? modules[0];
 	return <NavigationContext.Provider value={{ modules, current, warnings }}>{children}</NavigationContext.Provider>;
 }

@@ -12,12 +12,32 @@ public static class OrderEndpoints
     public static void MapOrders(this WebApplication app)
     {
         var api = app.MapGroup("/api").RequireAuthorization();
-        api.MapGet("/orders", async (string? search, int? page, int? pageSize, string? sort, string? direction,
+        api.MapGet("/orders", async (string? search, int? page, int? pageSize, string? sort, string? direction, string? state,
             HttpContext context, IIdentityService identity, IOrderService orders, CancellationToken ct) =>
             TypedResults.Ok(await orders.ListAsync(await Current(context, identity, ct), search, page ?? 0, ct,
-                pageSize ?? 25, sort ?? "date", direction ?? "desc")))
+                pageSize ?? 25, sort ?? "date", direction ?? "desc", state)))
             .WithSummary("Search authorized Sales orders")
             .WithDescription("Scoped to the current context/view window. Page sizes: 10/25/50/100; allowlisted sort/direction, stable DocId tiebreaker. Defaults remain 25, date descending.");
+        api.MapGet("/orders/export", async (string? search, string? sort, string? direction, string? state,
+            HttpContext context, IIdentityService identity, IOrderService orders, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "private, no-store";
+            return TypedResults.Ok(await orders.ExportAsync(await Current(context, identity, ct), search, sort ?? "date", direction ?? "desc", state, ct));
+        }).WithName("ExportSalesOrderListing").WithSummary("Read a bounded Sales Order listing for export")
+          .WithDescription("Requires View and Print. Uses the listing scope and filters; rejects more than 10,000 matches without truncating.")
+          .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status422UnprocessableEntity);
+        api.MapGet("/orders/{id}/close-reasons", async (string id, HttpContext context, IIdentityService identity, IOrderService orders, CancellationToken ct) =>
+            TypedResults.Ok(await orders.CloseReasonsAsync(await Current(context, identity, ct), id, ct)))
+            .WithName("GetSalesOrderCloseReasons").WithSummary("List configured ERP close reasons for the order's approver");
+        api.MapPost("/orders/{id}/close", async (string id, CloseOrderRequest request, HttpContext context,
+            IIdentityService identity, IOrderService orders, CancellationToken ct) =>
+        {
+            await orders.CloseAsync(await Current(context, identity, ct), id, request, ct);
+            return TypedResults.NoContent();
+        }).WithName("CloseSalesOrderLines").WithSummary("Close the remaining open lines of an authorized Sales Order")
+          .WithDescription("Requires the current approver, a current order version and a configured close reason. Already-closed lines are not changed.")
+          .ProducesProblem(StatusCodes.Status403Forbidden).ProducesProblem(StatusCodes.Status409Conflict)
+          .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
         api.MapGet("/orders/voucher-types", async (HttpContext context, IIdentityService identity, IOrderService orders, CancellationToken ct) =>
             TypedResults.Ok(await orders.VoucherTypesAsync(await Current(context, identity, ct), ct)))
             .WithSummary("List active Sales Order vouchers and portal save eligibility");

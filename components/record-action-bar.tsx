@@ -41,7 +41,7 @@ export function RecordActionBar({ actions, primary, details = [], status, busy, 
 						onSelect={() => action.onSelect()} className="gap-3 py-2 text-xs"><action.icon className="size-4" />{action.label}</DropdownMenuItem>
 				</Fragment>)}
 			</DropdownMenuContent></DropdownMenu>}
-			{primary && <Button size="sm" className="h-9 bg-blue-600 text-xs hover:bg-blue-700" disabled={busy || primary.disabled}
+			{primary && <Button size="sm" className="h-9 text-xs" disabled={busy || primary.disabled}
 				onClick={primary.onSelect}><primary.icon className="size-3.5" />{primary.label}</Button>}
 		</div>
 	</footer>;

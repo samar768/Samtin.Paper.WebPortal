@@ -19,10 +19,21 @@ export function updateLegacySelection(selected: string[], keys: string[], checke
 	return checked ? [...new Set([...selected, ...keys])] : selected.filter(key => !affected.has(key));
 }
 
+export function checkLegacySelection(next: string[], maxLength: number): string | undefined {
+	if (next.length > 100) return 'Select at most 100 references.';
+	if (next.some(key => !key || /[|,]/.test(key))) return 'A reference code contains a reserved separator and cannot be selected.';
+	if (maxLength > 0 && serializeLegacySelection(next).length > maxLength)
+		return `This field allows up to ${maxLength} characters of stored reference codes.`;
+}
+
+export function sameLegacySelection(previous: string[], next: string[]): boolean {
+	return previous.length === next.length && next.every(key => previous.includes(key));
+}
+
 export function applyLegacySelection(value: string | null, keys: string[]): string | null {
 	const serialized = serializeLegacySelection(keys);
 	const previous = parseLegacySelection(value);
-	if (!previous.error && previous.keys.length === keys.length && keys.every(key => previous.keys.includes(key)))
+	if (!previous.error && sameLegacySelection(previous.keys, keys))
 		return value;
 	return serialized;
 }

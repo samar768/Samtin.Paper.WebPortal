@@ -2,6 +2,13 @@ import type { NavigationItem } from './poc-api';
 
 export type MenuNode = NavigationItem & { children: MenuNode[] };
 
+export function splitRailModules<T>(modules: readonly T[], availableRows: number) {
+	const fixedRows = 2; // Module menu and Home
+	const visibleCount = modules.length + fixedRows <= availableRows
+		? modules.length : Math.max(0, availableRows - fixedRows - 1);
+	return { visible: modules.slice(0, visibleCount), overflow: modules.slice(visibleCount) };
+}
+
 export function menuCreateHref(item: NavigationItem, canAdd: boolean): string | null {
 	return canAdd && item.implemented && item.href === '/dashboard/sale-order'
 		? '/dashboard/sale-order/new' : null;

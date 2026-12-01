@@ -1,7 +1,7 @@
-import type { DataRow, Order } from './poc-api';
+import type { DataRow, HeaderExpenseChanges, Order } from './poc-api';
 
 export type ItemDraft = { key: string; values: DataRow; expenses: DataRow[]; entryOnly?: boolean };
-export type OrderDraft = Omit<Order, 'lines' | 'lineExpenses'> & { items: ItemDraft[] };
+export type OrderDraft = Omit<Order, 'lines' | 'lineExpenses'> & { items: ItemDraft[]; headerExpenseChanges?: HeaderExpenseChanges };
 
 export function itemDraft(values: DataRow, expenses: DataRow[]): ItemDraft {
 	return { key: crypto.randomUUID(), values: { ...values }, expenses: expenses.map((row) => ({ ...row })) };

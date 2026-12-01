@@ -1,0 +1,60 @@
+@base = http://localhost:5107/api/user-administration
+@context = replace-with-active-context-version
+@csrf = replace-with-current-csrf-token
+@user = DEVTEST26
+@profileVersion = copy-from-user-response
+@grantVersion = copy-from-grants-response
+@password = replace-with-a-unique-synthetic-test-password
+
+# Use an authenticated cookie jar and only a disposable development database.
+### Search users (permission screen uses ?permissions=true)
+GET {{base}}/users?search={{user}}&page=0
+X-ERP-Context: {{context}}
+
+### Read the profile (404 before creation)
+GET {{base}}/users/{{user}}
+X-ERP-Context: {{context}}
+
+### Create profile (requires legacy password writes flag)
+POST {{base}}/users
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{csrf}}
+Content-Type: application/json
+
+{"username":"{{user}}","description":"Synthetic development user","password":"{{password}}","sites":["HO"]}
+
+### Edit profile (stale version yields 409)
+PUT {{base}}/users/{{user}}
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{csrf}}
+Content-Type: application/json
+
+{"description":"Updated synthetic user","sites":["HO"],"version":"{{profileVersion}}"}
+
+### Reset password (change password variable before running)
+PUT {{base}}/users/{{user}}/password
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{csrf}}
+Content-Type: application/json
+
+{"password":"{{password}}"}
+
+### Remove synthetic user login across companies (retains ERP history)
+DELETE {{base}}/users/{{user}}
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{csrf}}
+Content-Type: application/json
+
+{"version":"{{profileVersion}}"}
+
+### Read menu grant states and versions
+GET {{base}}/users/{{user}}/grants
+X-ERP-Context: {{context}}
+
+### Grant Sales parent view before adding Sales Order permissions
+PUT {{base}}/users/{{user}}/grants
+X-ERP-Context: {{context}}
+X-CSRF-TOKEN: {{csrf}}
+Content-Type: application/json
+
+{"module":"Sales","name":"OrderToolStripMenuItem","active":true,"add":false,"edit":false,"delete":false,"print":false,"version":"{{grantVersion}}"}

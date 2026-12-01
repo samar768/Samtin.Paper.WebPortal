@@ -194,6 +194,12 @@ The [MonsterASP profile](monsterasp.env) points the local portal at `https://erp
 
 See the [hosted portal verification design](../.github/docs/technical-design/hosted-portal-verification.md).
 
+### Deploy the portal on MonsterASP
+
+Point the portal site's [Git Deploy](https://help.monsterasp.net/websites/git-deploy/github-repository) at the `deploy/monsterasp` branch and select **Node.js SSR app**. The branch's [production environment file](./.env.production) supplies the public API URL to `next build` without changing `next dev`. An explicit `POC_API_URL` in the build environment takes precedence. Do not put SQL credentials in this file or on the portal site.
+
+After **Pull latest → Build & publish**, verify that [the portal's HTTPS CSRF endpoint](https://samstinportal.runasp.net/api/poc/csrf) returns 200. Then set `Poc__PublicOrigin=https://samstinportal.runasp.net` on the API and restart it before testing sign-in. This replaces the loopback origin for the hosted API only.
+
 ## Utility > Transaction Builder
 
 Only approved optional scalar columns on `SOrd`/`SOrdDet` are eligible. Newly added columns are **not** automatically public.

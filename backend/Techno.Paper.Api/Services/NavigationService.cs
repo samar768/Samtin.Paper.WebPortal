@@ -118,8 +118,7 @@ public sealed class NavigationService(Database database, PocOptions options)
             """
             SELECT d.MasterId,d.MenuModule,d.MenuName FROM webpoc.MasterRegistration r
             JOIN webpoc.MasterDefinition d ON d.MasterId=r.Id AND d.Revision=r.ActiveRevision WHERE r.Enabled=1
-              AND (d.MasterId<>'item-master' OR @items=1)
-            """, ct, ("@items", options.EnableItemMaster));
+            """, ct);
         if (bindings.Select(row => $"{row["MenuModule"]}:{row["MenuName"]}").Distinct(StringComparer.OrdinalIgnoreCase).Count() != bindings.Count)
             throw new ApiFault(409, "master_configuration", "Conflicting master menu bindings require administrator review.");
         var administer = session.Username.Equals(options.UserAdministrationAdministrator, StringComparison.OrdinalIgnoreCase);

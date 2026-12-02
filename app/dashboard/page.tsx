@@ -13,7 +13,7 @@ export default function DashboardPage() {
 		<div><p className="text-xs text-slate-400 mb-1">YOUR WORKSPACE</p><h1 className="text-xl font-semibold text-slate-900">Welcome, {session.username}</h1>
 			<p className="text-sm text-slate-500 mt-1">Choose a module to view your authorized ERP menus.</p></div>
 		<div className="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-xs text-blue-800">
-			Sales Order is available in this web POC. Other authorized menus are visible for navigation review and clearly marked when not yet implemented.
+			Open an available menu to work in the portal. Authorized desktop menus without a web implementation are marked as unavailable.
 		</div>
 		<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
 			{modules.map((module) => <Link key={module.key} href={`/dashboard/modules/${encodeURIComponent(module.key)}`}

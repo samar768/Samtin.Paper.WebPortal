@@ -64,8 +64,6 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
     private async Task<Source> LoadAsync(SqlConnection connection, SqlTransaction? transaction, SessionResponse session,
         string id, CancellationToken ct)
     {
-        if (id == ItemMasterRules.Id && !options.EnableItemMaster)
-            throw new ApiFault(404, "master_not_found", "This master is not available.");
         var definition = await RegistrationAsync(connection, transaction, id, ct);
         if (id == ItemMasterRules.Id)
         {
@@ -564,7 +562,7 @@ public sealed class MasterService(Database database, PocOptions options) : IMast
         }
         if (definition["MasterId"] == ItemMasterRules.Id)
         {
-            if (!ItemMasterRules.CreateLookups.TryGetValue(lookupId, out var rule) || !options.EnableItemMaster ||
+            if (!ItemMasterRules.CreateLookups.TryGetValue(lookupId, out var rule) ||
                 !(await ItemMasterRules.AccessAsync(database, options, session, ct)).Add) return null;
             return new(ItemMasterRules.Id, definition["Title"]!,
                 rule.GroupLookup is null ? null : new Dictionary<string, string> { ["ItemGroup"] = rule.GroupLookup });

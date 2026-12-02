@@ -197,6 +197,16 @@ internal static class ItemMasterRules
 public sealed class ItemMasterLookupAccessPolicy(Database database, PocOptions options) : ILookupAccessPolicy
 {
     public string Resource => ItemMasterRules.Id;
-    public async Task<bool> CanViewAsync(SessionResponse session, CancellationToken ct) =>
-        options.EnableItemMaster && (await ItemMasterRules.AccessAsync(database, options, session, ct)).View;
+    public async Task<bool> CanViewAsync(SessionResponse session, CancellationToken ct)
+    {
+        if (!(await ItemMasterRules.AccessAsync(database, options, session, ct)).View) return false;
+        await using var connection = await database.OpenAsync(false, ct);
+        var registration = await Database.QueryAsync(connection, null,
+            """
+            SELECT 1 AS Enabled FROM webpoc.MasterRegistration r JOIN webpoc.MasterDefinition d
+              ON d.MasterId=r.Id AND d.Revision=r.ActiveRevision
+            WHERE r.Id=@id AND r.Enabled=1
+            """, ct, ("@id", ItemMasterRules.Id));
+        return registration.Count == 1;
+    }
 }

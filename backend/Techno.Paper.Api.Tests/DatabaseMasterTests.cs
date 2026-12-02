@@ -279,7 +279,7 @@ public sealed class DatabaseMasterTests
         Assert.False(form.Definition.Capabilities.Delete);
         if (!paper)
         {
-            var options = new PocOptions { EnableItemMaster = true };
+            var options = new PocOptions();
             var policy = new ItemMasterLookupAccessPolicy(database, options);
             var lookup = new LookupService(database, [policy], masters);
             var groups = await lookup.SearchAsync(session, "item-master-groups", refs["GroupCode"], 0, ct);
@@ -287,9 +287,9 @@ public sealed class DatabaseMasterTests
             var navigation = await new NavigationService(database, options).GetAsync(session, ct);
             Assert.Contains(navigation.Modules.SelectMany(module => module.Items), item =>
                 item.Key == "Master:MnuItemMaster" && item.Implemented && item.Href == "/dashboard/masters/item-master");
-            options.EnableItemMaster = false;
+            var noGrant = session with { Username = Guid.NewGuid().ToString("N")[..10] };
             Assert.Equal(403, (await Assert.ThrowsAsync<ApiFault>(() =>
-                lookup.SearchAsync(session, "item-master-groups", refs["GroupCode"], 0, ct))).Status);
+                lookup.SearchAsync(noGrant, "item-master-groups", refs["GroupCode"], 0, ct))).Status);
         }
         var values = new Dictionary<string, string?>
         {
@@ -378,7 +378,7 @@ public sealed class DatabaseMasterTests
             if (!paper)
             {
                 var lookup = new LookupService(database,
-                    [new ItemMasterLookupAccessPolicy(database, new() { EnableItemMaster = true })], masters);
+                    [new ItemMasterLookupAccessPolicy(database, new())], masters);
                 var vendor = (await lookup.SearchAsync(session, "item-master-vendors", null, 0, ct)).Options.First();
                 Assert.Contains((await lookup.SearchAsync(session, "item-master-specifications", specName, 0, ct)).Options,
                     option => option.Key == specCode);
